@@ -63,6 +63,10 @@ def fecha(d):
     return d.strftime("%d-%m-%Y") if d else "—"
 
 
+def nombre_titulo(texto):
+    return " ".join((texto or "").split()).title()
+
+
 def nombre_cliente(r):
     partes = [r.get("pnombre_cli"), r.get("snombre_cli"), r.get("appaterno_cli")]
     return " ".join(p for p in partes if p).title()
@@ -73,6 +77,12 @@ def error_oracle(e):
     if "ORA-20001" in txt:
         msg = txt.split("ORA-20001:", 1)[1].split("\n")[0].strip()
         return f"El trigger de Oracle rechazó el registro: {msg}"
+    codigo = re.search(r"ORA-(200[1-2]\d):\s*([^\n]*)", txt)
+    if codigo:  # mensajes propios del paquete PKG_TRUCK_RENTAL (ORA-20010 a ORA-20029)
+        return codigo.group(2).strip()
+    if "PLS-00201" in txt or "PLS-00905" in txt or "ORA-04063" in txt:
+        return ("Falta el paquete PKG_TRUCK_RENTAL en Oracle (o no compiló). Ejecuta sql/03_paquete.sql "
+                "en SQL Developer, conectado como alumno.")
     if "ORA-01017" in txt:
         return "Usuario o contraseña de Oracle incorrectos."
     if "ORA-00001" in txt:
@@ -82,7 +92,7 @@ def error_oracle(e):
     if "ORA-12899" in txt or "ORA-01438" in txt:
         return "Un valor es demasiado largo o demasiado grande para su columna en Oracle. Revisa los datos."
     if "ORA-00942" in txt:
-        return "Falta una tabla en Oracle (¿ya creaste la tabla MULTA?). Detalle: " + txt
+        return "Falta una tabla en Oracle (¿ejecutaste los scripts de la carpeta sql?). Detalle: " + txt
     if "DPY-6005" in txt or "ORA-12541" in txt or "DPY-6001" in txt:
         return ("No se pudo conectar con Oracle. Revisa que el servicio de Oracle XE "
                 "esté encendido y que host, puerto y servicio sean correctos.")
@@ -148,7 +158,13 @@ def probar_conexiones(o_host, o_port, o_serv, o_user, o_pass, m_uri):
         cur = conn.cursor()
         cur.execute("SELECT 1 FROM dual")
         cur.fetchone()
+        cur.execute("SELECT status FROM user_objects WHERE object_name = 'PKG_TRUCK_RENTAL' "
+                    "AND object_type = 'PACKAGE BODY'")
+        paquete = cur.fetchone()
         conn.close()
+        if not paquete or paquete[0] != "VALID":
+            errores.append("Oracle: falta el paquete PKG_TRUCK_RENTAL (o tiene errores de compilación). "
+                           "Ejecuta sql/03_paquete.sql en SQL Developer, conectado como alumno, y vuelve a conectar.")
     except oracledb.Error as e:
         errores.append("Oracle: " + error_oracle(e))
     try:
@@ -196,25 +212,24 @@ FROM cliente
 ORDER BY appaterno_cli, pnombre_cli
 """
 
+SQL_COBRANZA = """
+SELECT numrun_cli, nombre_cliente, arriendos, multas_pendientes, monto_pendiente, fecha_calculo
+FROM resumen_cobranza
+ORDER BY monto_pendiente DESC, numrun_cli
+"""
+
 SQL_TIPOS_CLIENTE = "SELECT id_tipo_cli, nombre_tipo_cli FROM tipo_cliente ORDER BY nombre_tipo_cli"
 SQL_ESTADOS_CIVILES = "SELECT id_estado_civil, nombre_estado_civil FROM estado_civil ORDER BY nombre_estado_civil"
 SQL_COMUNAS = "SELECT id_comuna, nombre_comuna FROM comuna ORDER BY nombre_comuna"
 
-SQL_INSERTAR_CLIENTE = """
-INSERT INTO cliente (numrun_cli, dvrun_cli, appaterno_cli, apmaterno_cli, pnombre_cli, snombre_cli,
-                     direccion, celular_cli, fono_fijo_cli, renta, fecha_nac_cli, id_comuna,
-                     id_tipo_cli, id_estado_civil)
-VALUES (:p_run, :p_dv, :p_ap, :p_am, :p_pn, :p_sn, :p_dir, :p_cel, :p_fono, :p_renta, :p_nac, :p_com,
-        :p_tipo, :p_ec)
-"""
-
-
-def fetch_arriendos(conn, id_arriendo=None):
+def fetch_arriendos(conn, id_arriendo=None, sin_devolver=False):
     sql = SQL_ARRIENDOS
     binds = {}
     if id_arriendo is not None:
         sql += " WHERE a.id_arriendo = :p_id"
         binds["p_id"] = int(id_arriendo)
+    elif sin_devolver:
+        sql += " WHERE a.fecha_devolucion IS NULL"
     return fetch(conn, sql + " ORDER BY a.id_arriendo", binds)
 
 
@@ -981,11 +996,9 @@ def partir_rut(texto):
     return int(m.group(1)), m.group(2)
 
 
-def digito_verificador(numero):
-    """Dígito verificador chileno (módulo 11)."""
-    suma = sum(int(d) * f for d, f in zip(reversed(str(numero)), [2, 3, 4, 5, 6, 7] * 2))
-    resto = 11 - suma % 11
-    return "0" if resto == 11 else "K" if resto == 10 else str(resto)
+def dv_oracle(conn, numero):
+    """Dígito verificador calculado por la función pkg_truck_rental.fn_dv_rut de Oracle."""
+    return conn.cursor().callfunc("pkg_truck_rental.fn_dv_rut", str, [int(numero)])
 
 
 def limpiar_texto(texto):
@@ -1006,7 +1019,8 @@ def telefono_o_error(texto, etiqueta, errores):
 
 def pagina_nuevo_cliente():
     encabezado("Nuevo cliente", "Registrar un cliente",
-               "Se guarda en Oracle. En MongoDB aparecerá junto con su primer arriendo, porque ahí el cliente va embebido.")
+               "Se guarda en Oracle con el procedimiento sp_registrar_cliente. En MongoDB aparecerá junto con su primer "
+               "arriendo, porque ahí el cliente va embebido.")
     if "cliente_creado" in st.session_state:
         st.success(st.session_state.pop("cliente_creado"))
     with oracle() as conn:
@@ -1087,19 +1101,19 @@ def pagina_nuevo_cliente():
                                      "WHERE numrun_cli = :p_run", {"p_run": numrun})
                 if previo:
                     errores.append(f"Ya existe un cliente con el RUT {formato_rut(numrun)}: {nombre_cliente(previo[0])}.")
-                elif dv != digito_verificador(numrun):
-                    errores.append(f"El dígito verificador no corresponde: para {formato_rut(numrun)} "
-                                   f"debería ser {digito_verificador(numrun)}.")
+                else:
+                    correcto = dv_oracle(conn, numrun)
+                    if dv != correcto:
+                        errores.append(f"El dígito verificador no corresponde: para {formato_rut(numrun)} "
+                                       f"debería ser {correcto}.")
             if errores:
                 st.error("**Revisa estos datos antes de guardar:**\n\n" + "\n".join(f"- {t}" for t in errores))
                 return
             cur = conn.cursor()
-            cur.execute(SQL_INSERTAR_CLIENTE, {
-                "p_run": numrun, "p_dv": dv, "p_ap": datos["ap"], "p_am": datos["am"], "p_pn": datos["pn"],
-                "p_sn": datos["sn"], "p_dir": datos["dir"], "p_cel": cel, "p_fono": fijo, "p_renta": int(renta),
-                "p_nac": dt.datetime.combine(nacimiento, dt.time.min) if nacimiento else None,
-                "p_com": comuna, "p_tipo": tipo, "p_ec": estado,
-            })
+            cur.callproc("pkg_truck_rental.sp_registrar_cliente", [
+                numrun, dv, datos["ap"], datos["am"], datos["pn"], datos["sn"], datos["dir"], cel, fijo,
+                int(renta), dt.datetime.combine(nacimiento, dt.time.min) if nacimiento else None,
+                comuna, tipo, estado])
             conn.commit()
     except oracledb.Error as e:
         st.error(error_oracle(e))
@@ -1114,7 +1128,7 @@ def pagina_nuevo_cliente():
 
 def pagina_nuevo_arriendo():
     encabezado("Nuevo arriendo", "Registrar un arriendo",
-               "Se guarda en Oracle (el trigger valida las fechas) y se refleja al tiro en MongoDB.")
+               "Se guarda en Oracle con el procedimiento sp_registrar_arriendo (el trigger valida las fechas) y se refleja al tiro en MongoDB.")
     with oracle() as conn:
         camiones = fetch(conn, SQL_CAMIONES)
         clientes = fetch(conn, SQL_CLIENTES)
@@ -1127,6 +1141,11 @@ def pagina_nuevo_arriendo():
                               f"{p} · {cam[p]['nombre_marca']} · {cam[p]['nombre_tipo_camion']}")
         run = b.selectbox("Cliente", list(cli), format_func=lambda r:
                           f"{r}-{cli[r]['dvrun_cli']} · {nombre_cliente(cli[r])}")
+        with oracle() as conn_deuda:
+            deuda = int(conn_deuda.cursor().callfunc("pkg_truck_rental.fn_deuda_cliente", int, [int(run)]))
+        if deuda:
+            st.warning(f"Este cliente tiene **{clp(deuda)}** en multas pendientes "
+                       "(consultado en Oracle con la función fn_deuda_cliente).")
         c, d, e = st.columns(3)
         inicio = c.date_input("Fecha de inicio", dt.date.today())
         dias = int(d.number_input("Días solicitados", min_value=1, max_value=365, value=3, step=1))
@@ -1145,16 +1164,11 @@ def pagina_nuevo_arriendo():
         try:
             with oracle() as conn:
                 cur = conn.cursor()
-                cur.execute("SELECT seq_arriendo.NEXTVAL FROM dual")
-                nuevo_id = int(cur.fetchone()[0])
-                cur.execute(
-                    "INSERT INTO arriendo_camion (id_arriendo, nro_patente, numrun_cli, "
-                    "fecha_ini_arriendo, dias_solicitados, fecha_devolucion) "
-                    "VALUES (:p_id, :p_pat, :p_run, :p_ini, :p_dias, :p_dev)",
-                    {"p_id": nuevo_id, "p_pat": patente, "p_run": int(run),
-                     "p_ini": dt.datetime.combine(inicio, dt.time.min), "p_dias": dias,
-                     "p_dev": dt.datetime.combine(devolucion, dt.time.min) if devolucion else None},
-                )
+                salida = cur.var(int)
+                cur.callproc("pkg_truck_rental.sp_registrar_arriendo", [
+                    patente, int(run), dt.datetime.combine(inicio, dt.time.min), dias,
+                    dt.datetime.combine(devolucion, dt.time.min) if devolucion else None, salida])
+                nuevo_id = int(salida.getvalue())
                 conn.commit()
                 st.success(f"Arriendo #{nuevo_id} guardado en Oracle.")
                 if guardar_en_mongo(lambda: sincronizar_uno(conn, coleccion(), nuevo_id)):
@@ -1163,10 +1177,38 @@ def pagina_nuevo_arriendo():
             st.error(error_oracle(e))
 
 
+def registrar_multa(id_arr, tipo, monto, dias_ret, descripcion):
+    """Guarda la multa en Oracle con sp_registrar_multa y la refleja en MongoDB con $push.
+    Devuelve la lista de mensajes de éxito, o None si Oracle la rechazó."""
+    try:
+        with oracle() as conn:
+            cur = conn.cursor()
+            salida = cur.var(int)
+            cur.callproc("pkg_truck_rental.sp_registrar_multa",
+                         [int(id_arr), tipo, int(monto), dias_ret, descripcion or None, salida])
+            id_multa = int(salida.getvalue())
+            conn.commit()
+            mensajes = [f"Multa #{id_multa} guardada en Oracle."]
+            nueva = multa_doc({"id_multa": id_multa, "tipo": tipo, "monto": monto, "estado": "PENDIENTE",
+                               "dias_retraso": dias_ret, "descripcion": descripcion})
+
+            def reflejar():
+                col = coleccion()
+                res = col.update_one({"id_oracle": int(id_arr)}, {"$push": {"multas": nueva}})
+                if res.matched_count == 0:  # el arriendo aun no estaba en Mongo
+                    sincronizar_uno(conn, col, int(id_arr))
+            if guardar_en_mongo(reflejar):
+                mensajes.append("Reflejada en MongoDB ($push).")
+            return mensajes
+    except oracledb.Error as e:
+        st.error(error_oracle(e))
+    return None
+
+
 def pagina_multas():
     encabezado("Multas", "Gestión de multas",
                "Cada acción se guarda en Oracle y se refleja en MongoDB con los operadores $push y arrayFilters.")
-    t1, t2, t3 = st.tabs(["Registrar multa", "Cambiar estado", "Condonar por cliente"])
+    t1, t2, t3, t4 = st.tabs(["Registrar multa", "Cambiar estado", "Condonar por cliente", "Cobranza en Oracle"])
 
     with t1:
         with oracle() as conn:
@@ -1188,33 +1230,8 @@ def pagina_multas():
             else:
                 descripcion = st.text_input("Detalle", "Traslado a corralón" if tipo == "GRUA" else "")
             if st.button("Registrar multa", type="primary"):
-                try:
-                    with oracle() as conn:
-                        cur = conn.cursor()
-                        cur.execute("SELECT seq_multa.NEXTVAL FROM dual")
-                        id_multa = int(cur.fetchone()[0])
-                        cur.execute(
-                            "INSERT INTO multa (id_multa, id_arriendo, tipo, monto, estado, "
-                            "dias_retraso, descripcion) VALUES (:p_id, :p_arr, :p_tipo, :p_monto, "
-                            "'PENDIENTE', :p_dias, :p_desc)",
-                            {"p_id": id_multa, "p_arr": id_arr, "p_tipo": tipo, "p_monto": monto,
-                             "p_dias": dias_ret, "p_desc": descripcion or None},
-                        )
-                        conn.commit()
-                        st.success(f"Multa #{id_multa} guardada en Oracle.")
-                        nueva = multa_doc({"id_multa": id_multa, "tipo": tipo, "monto": monto,
-                                           "estado": "PENDIENTE", "dias_retraso": dias_ret,
-                                           "descripcion": descripcion})
-
-                        def reflejar():
-                            col = coleccion()
-                            res = col.update_one({"id_oracle": id_arr}, {"$push": {"multas": nueva}})
-                            if res.matched_count == 0:  # el arriendo aun no estaba en Mongo
-                                sincronizar_uno(conn, col, id_arr)
-                        if guardar_en_mongo(reflejar):
-                            st.success("Reflejada en MongoDB ($push).")
-                except oracledb.Error as e:
-                    st.error(error_oracle(e))
+                for m in registrar_multa(id_arr, tipo, monto, dias_ret, descripcion) or []:
+                    st.success(m)
 
     with t2:
         pend = a_df(coleccion().aggregate(PIPE_DETALLE_PEND))
@@ -1274,9 +1291,59 @@ def pagina_multas():
                     st.error(error_oracle(e))
 
 
+    with t4:
+        st.caption("Oracle calcula la cobranza por cliente con el procedimiento sp_generar_resumen_cobranza "
+                   "(tres loops anidados con cursores con parámetros) y guarda el resultado en la tabla RESUMEN_COBRANZA.")
+        if st.button("Calcular cobranza en Oracle", type="primary"):
+            try:
+                with oracle() as conn:
+                    conn.cursor().callproc("pkg_truck_rental.sp_generar_resumen_cobranza")
+                    conn.commit()
+                st.success("Cobranza calculada en Oracle.")
+            except oracledb.Error as e:
+                st.error(error_oracle(e))
+        with oracle() as conn:
+            filas = fetch(conn, SQL_COBRANZA)
+            total_oracle = int(conn.cursor().callfunc("pkg_truck_rental.fn_total_pendiente", int, []))
+        if not filas:
+            st.info("Todavía no hay una cobranza calculada. Presiona *Calcular cobranza en Oracle*.")
+        else:
+            pend = a_df(coleccion().aggregate(PIPE_DETALLE_PEND))
+            total_mongo = int(pend["monto"].sum()) if not pend.empty else 0
+            with st.container(key="sync_kpis"):
+                a, b = st.columns(2)
+                a.metric("Por cobrar según Oracle", clp(total_oracle))
+                b.metric("Por cobrar según MongoDB", clp(total_mongo))
+            if total_oracle == total_mongo:
+                st.success("Oracle y MongoDB informan el mismo total por cobrar.")
+            else:
+                st.warning("Los totales no coinciden. Revisa la página Sincronización.")
+            st.caption(f"Cobranza calculada el {filas[0]['fecha_calculo']:%d-%m-%Y %H:%M}.")
+            tabla = [[nombre_titulo(f["nombre_cliente"]), formato_rut(f["numrun_cli"]), int(f["arriendos"]),
+                      int(f["multas_pendientes"]), clp(f["monto_pendiente"]),
+                      chip("Pendiente", "naranja") if f["monto_pendiente"] else chip("Al día", "verde")]
+                     for f in filas]
+            with st.container(border=True):
+                st.markdown(tabla_html(["Cliente", "RUT", "Arriendos", "Multas pendientes", "Por cobrar", "Estado"],
+                                       tabla, derecha=("Arriendos", "Multas pendientes", "Por cobrar")),
+                            unsafe_allow_html=True)
+
+
 def pagina_arriendos():
     col = coleccion()
-    encabezado("Arriendos", "Consulta de arriendos", "Lectura desde MongoDB: cada fila es un documento autosuficiente.")
+    encabezado("Arriendos", "Arriendos",
+               "Consulta en MongoDB, devoluciones registradas en Oracle y auditoría del trigger de sentencia.")
+    t1, t2, t3 = st.tabs(["Consulta", "Registrar devolución", "Auditoría de Oracle"])
+    with t1:
+        consulta_arriendos(col)
+    with t2:
+        registrar_devolucion(col)
+    with t3:
+        auditoria_oracle()
+
+
+def consulta_arriendos(col):
+    st.caption("Lectura desde MongoDB: cada fila es un documento autosuficiente.")
     with st.container(border=True):
         f1, f2, f3 = st.columns([2, 2, 2])
         txt = f1.text_input("Patente contiene")
@@ -1339,6 +1406,83 @@ def pagina_arriendos():
                     st.success("Eliminado en MongoDB (deleteOne).")
             except oracledb.Error as e:
                 st.error(error_oracle(e))
+
+
+def registrar_devolucion(col):
+    """Registra la devolución con sp_registrar_devolucion (Oracle) y la refleja con $set en MongoDB."""
+    for m in st.session_state.pop("devolucion_msg", []):
+        st.success(m)
+    pendiente = st.session_state.get("multa_retraso")
+    if pendiente:
+        with st.container(border=True):
+            st.warning(f"El arriendo #{pendiente['id']} se devolvió con **{pendiente['dias']} día(s) de retraso**. "
+                       "¿Quieres registrar la multa por retraso?")
+            monto = int(st.number_input("Monto de la multa (CLP)", min_value=1000, step=1000,
+                                        value=10000 * pendiente["dias"], key="monto_retraso"))
+            c1, c2 = st.columns(2)
+            if c1.button("Registrar multa por retraso", type="primary"):
+                mensajes = registrar_multa(pendiente["id"], "RETRASO", monto, pendiente["dias"], None)
+                if mensajes:
+                    st.session_state.pop("multa_retraso", None)
+                    for m in mensajes:
+                        st.success(m)
+            if c2.button("Ahora no"):
+                st.session_state.pop("multa_retraso", None)
+                st.rerun()
+
+    with oracle() as conn:
+        abiertos = fetch_arriendos(conn, sin_devolver=True)
+    if not abiertos:
+        st.success("No hay arriendos pendientes de devolución.")
+        return
+    arr = {int(a["id_arriendo"]): a for a in abiertos}
+    with st.container(border=True):
+        id_arr = st.selectbox("Arriendo sin devolver", list(arr), key="dev_arriendo", format_func=lambda i:
+                              f"#{i} · {arr[i]['nro_patente']} · {nombre_cliente(arr[i])} · "
+                              f"inicio {fecha(arr[i]['fecha_ini_arriendo'])} · {arr[i]['dias_solicitados']} día(s)")
+        quita = st.date_input("Fecha de devolución", dt.date.today(), key="dev_fecha", format="DD/MM/YYYY")
+        registrar = st.button("Registrar devolución", type="primary")
+    if not registrar:
+        return
+    fecha_dev = dt.datetime.combine(quita, dt.time.min)
+    try:
+        with oracle() as conn:
+            cur = conn.cursor()
+            salida = cur.var(int)
+            cur.callproc("pkg_truck_rental.sp_registrar_devolucion", [int(id_arr), fecha_dev, salida])
+            dias_retraso = int(salida.getvalue() or 0)
+            conn.commit()
+            mensajes = [f"Devolución del arriendo #{id_arr} registrada en Oracle."]
+
+            def reflejar():
+                res = col.update_one({"id_oracle": int(id_arr)}, {"$set": {"fechas.devolucion": fecha_dev}})
+                if res.matched_count == 0:  # el arriendo aun no estaba en Mongo
+                    sincronizar_uno(conn, col, int(id_arr))
+            if guardar_en_mongo(reflejar):
+                mensajes.append("Reflejada en MongoDB ($set).")
+    except oracledb.Error as e:
+        st.error(error_oracle(e))
+        return
+    st.session_state["devolucion_msg"] = mensajes
+    if dias_retraso > 0:
+        st.session_state["multa_retraso"] = {"id": int(id_arr), "dias": dias_retraso}
+    st.rerun()
+
+
+def auditoria_oracle():
+    st.caption("El trigger de sentencia trg_auditoria_arriendos anota cada INSERT, UPDATE o DELETE sobre "
+               "ARRIENDO_CAMION en la tabla AUDITORIA_ARRIENDO (últimos 15 movimientos).")
+    with oracle() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT id_auditoria, usuario, fecha, accion FROM auditoria_arriendo ORDER BY id_auditoria DESC")
+        filas = cur.fetchmany(15)
+    if not filas:
+        st.info("Todavía no hay movimientos registrados.")
+        return
+    tono = {"INSERT": "verde", "UPDATE": "celeste", "DELETE": "naranja"}
+    tabla = [[int(f[0]), f[1], f[2].strftime("%d-%m-%Y %H:%M:%S"), chip(f[3], tono.get(f[3], "gris"))] for f in filas]
+    with st.container(border=True):
+        st.markdown(tabla_html(["N°", "Usuario", "Fecha", "Acción"], tabla, derecha=("N°",)), unsafe_allow_html=True)
 
 
 def pagina_sincronizacion():

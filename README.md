@@ -110,8 +110,11 @@ Los scripts están en la carpeta [`sql/`](sql/). Se ejecutan una sola vez, en es
 | 1 | `sql/01_crear_usuario.sql` | `SYS` en el servicio `XEPDB1` | Crea el usuario `alumno` (solo si no existe) |
 | 2 | Script de la clase `1_1_6_crea_pobla_tablas_bd_TRUCK_RENTAL.sql` | `alumno` | Crea las tablas del taller y carga 98 arriendos |
 | 3 | `sql/02_multa_y_trigger.sql` | `alumno` | Crea `SEQ_MULTA`, la tabla `MULTA`, el trigger `trg_valida_fecha_devolucion` y cinco multas de ejemplo |
+| 4 | `sql/03_paquete.sql` | `alumno` | Crea la tabla `RESUMEN_COBRANZA`, la auditoría (`AUDITORIA_ARRIENDO` y su trigger de sentencia) y el paquete `PKG_TRUCK_RENTAL` que usa la app |
 
-Antes del paso 3, verifica que la hoja de SQL Developer esté conectada al usuario correcto:
+La app no deja iniciar sesión si el paquete del paso 4 no existe o no compiló. Al terminar el paso 4, la primera consulta del script (`user_errors`) no debe devolver filas.
+
+Antes de los pasos 3 y 4, verifica que la hoja de SQL Developer esté conectada al usuario correcto:
 
 ```sql
 SELECT USER FROM dual;   -- debe responder ALUMNO
@@ -160,15 +163,15 @@ La app prueba las dos conexiones antes de entrar y avisa cuál falló. Las contr
 | --- | --- |
 | Dashboard | Indicadores y gráficos calculados en MongoDB, con la consulta de cada widget a la vista |
 | Clientes | Búsqueda por nombre o RUT y ficha con estado, saldo por cobrar, arriendos y multas |
-| Nuevo cliente | Registra un cliente en Oracle con RUT validado (módulo 11) y avisa si el RUT ya existe. En MongoDB aparece con su primer arriendo |
-| Nuevo arriendo | Registra un arriendo en Oracle (el trigger valida las fechas) y lo refleja en MongoDB |
-| Multas | Registrar multa, cambiar su estado y condonar las pendientes de un cliente |
-| Arriendos | Consulta con filtros, documento completo de cada arriendo y eliminación |
+| Nuevo cliente | Registra un cliente en Oracle con `sp_registrar_cliente`, con RUT validado (módulo 11) y aviso si el RUT ya existe. En MongoDB aparece con su primer arriendo |
+| Nuevo arriendo | Registra un arriendo en Oracle con `sp_registrar_arriendo` (el trigger valida las fechas), avisa si el cliente tiene multas pendientes y lo refleja en MongoDB |
+| Multas | Registrar multa, cambiar su estado, condonar las pendientes de un cliente y calcular la cobranza por cliente en Oracle |
+| Arriendos | Consulta con filtros y eliminación; registro de devoluciones (con multa por retraso opcional) y auditoría del trigger de Oracle |
 | Sincronización | Compara Oracle y MongoDB y permite volver a copiar todo desde Oracle |
 
 ## Cómo funciona la sincronización
 
-- **Automática al actuar.** Cada acción de la app (registrar un arriendo o una multa, cambiar un estado, eliminar) se guarda primero en Oracle con `COMMIT` y enseguida en MongoDB. Registrar un cliente solo escribe en Oracle: como en MongoDB el cliente va dentro de cada arriendo, llega allá con su primer arriendo. Si MongoDB no responde, el dato queda a salvo en Oracle y la app avisa que hay que sincronizar.
+- **Automática al actuar.** Cada acción de la app (registrar un arriendo, una multa o una devolución, cambiar un estado, eliminar) se guarda primero en Oracle con `COMMIT` y enseguida en MongoDB. Registrar un cliente solo escribe en Oracle: como en MongoDB el cliente va dentro de cada arriendo, llega allá con su primer arriendo. Si MongoDB no responde, el dato queda a salvo en Oracle y la app avisa que hay que sincronizar.
 - **Manual para reparar.** Si alguien modifica Oracle por fuera de la app (por ejemplo, desde SQL Developer), la app no se entera. El botón **Sincronizar todo** copia todo desde Oracle con un `ReplaceOne` en lote (upsert) y elimina de MongoDB los documentos que ya no existen en Oracle.
 
 Operadores de MongoDB que se usan para reflejar los cambios:
@@ -178,8 +181,27 @@ Operadores de MongoDB que se usan para reflejar los cambios:
 | Registrar multa | `update_one` con `$push` sobre el arreglo `multas` |
 | Cambiar estado de una multa | `update_one` con `$set` y `arrayFilters` |
 | Condonar por cliente | `update_many` con `$set` y `arrayFilters` |
+| Registrar devolución | `update_one` con `$set` sobre `fechas.devolucion` |
 | Nuevo arriendo y sincronización | `replace_one` / `bulk_write` con `upsert` |
 | Eliminar arriendo | `delete_one` |
+
+## Paquete PL/SQL de Oracle
+
+Las escrituras en Oracle no son SQL suelto: la app llama al paquete `PKG_TRUCK_RENTAL` (`sql/03_paquete.sql`), de modo que cualquier otra aplicación puede reutilizar la misma lógica.
+
+| Objeto | Tipo | Dónde lo usa la app |
+| --- | --- | --- |
+| `fn_dv_rut(p_numrun)` | Función con parámetro (módulo 11) | Nuevo cliente |
+| `fn_deuda_cliente(p_numrun)` | Función con parámetro | Aviso en Nuevo arriendo |
+| `fn_total_pendiente` | Función sin parámetros | Cobranza (comparación con MongoDB) |
+| `sp_registrar_cliente`, `sp_registrar_arriendo`, `sp_registrar_multa`, `sp_registrar_devolucion` | Procedimientos con parámetros (los dos últimos devuelven un valor con `OUT`) | Nuevo cliente, Nuevo arriendo, Multas y Arriendos |
+| `sp_generar_resumen_cobranza` | Procedimiento sin parámetros: tres loops anidados con cursores con parámetros y un `RECORD` | Multas, pestaña Cobranza en Oracle |
+| `t_tipos_multa` (`VARRAY`) y `r_cobranza` (`RECORD`) | Tipos compuestos públicos | Validación del tipo de multa y acumulación de la cobranza |
+| `e_rut_invalido`, `e_tipo_multa_invalido`, `e_arriendo_devuelto` | Excepciones del usuario (ORA-20010, 20013 y 20015) | Mensajes de la app |
+| `DUP_VAL_ON_INDEX`, `NO_DATA_FOUND` | Excepciones predefinidas de Oracle | RUT repetido y camión, cliente o arriendo inexistente |
+| `fn_tipo_multa_valido`, `pr_validar_rut` y el `VARRAY` interno | Elementos privados del cuerpo | No se pueden llamar desde fuera |
+
+Los procedimientos no hacen `COMMIT`: lo decide quien los llama (la app). Los triggers `trg_valida_fecha_devolucion` (fila) y `trg_auditoria_arriendos` (sentencia) siguen vigentes sobre `ARRIENDO_CAMION`.
 
 ## Documento de MongoDB
 
@@ -228,7 +250,8 @@ truck-rental/
 │   └── logo.svg                  # logo de Truck Rental
 ├── sql/
 │   ├── 01_crear_usuario.sql      # usuario alumno
-│   └── 02_multa_y_trigger.sql    # tabla MULTA, secuencia, trigger y datos de ejemplo
+│   ├── 02_multa_y_trigger.sql    # tabla MULTA, secuencia, trigger y datos de ejemplo
+│   └── 03_paquete.sql            # paquete PKG_TRUCK_RENTAL, auditoría y tabla de cobranza
 └── README.md
 ```
 
@@ -246,7 +269,9 @@ truck-rental/
 | --- | --- |
 | Usuario o contraseña de Oracle incorrectos (`ORA-01017`) | Prueba las mismas credenciales en SQL Developer |
 | No se pudo conectar con Oracle (`ORA-12541`, `DPY-6005`) | Enciende `OracleServiceXE` y el listener; revisa host, puerto y servicio `XEPDB1` |
-| Falta una tabla en Oracle (`ORA-00942`) | Ejecuta `SELECT USER FROM dual;` y corre `sql/02_multa_y_trigger.sql` desde la conexión `alumno` |
+| Falta una tabla en Oracle (`ORA-00942`) | Ejecuta `SELECT USER FROM dual;` y corre `sql/02_multa_y_trigger.sql` y `sql/03_paquete.sql` desde la conexión `alumno` |
+| Falta el paquete `PKG_TRUCK_RENTAL` (`PLS-00201`) | Corre `sql/03_paquete.sql` desde `alumno`; si ya lo corriste, revisa la consulta de `user_errors` del final del script |
+| Mensajes `ORA-20010` a `ORA-20016` | Son validaciones del paquete (RUT, tipo de multa, arriendo inexistente o ya devuelto); el texto dice qué corregir |
 | El trigger de Oracle rechazó el registro (`ORA-20001`) | La fecha de devolución es anterior al inicio; corrígela |
 | Usuario o contraseña de MongoDB incorrectos | Usa el usuario de base de datos de Atlas, no tu cuenta |
 | MongoDB Atlas no respondió | Agrega tu IP actual en Network Access y revisa tu internet |
