@@ -75,8 +75,12 @@ def error_oracle(e):
         return f"El trigger de Oracle rechazó el registro: {msg}"
     if "ORA-01017" in txt:
         return "Usuario o contraseña de Oracle incorrectos."
+    if "ORA-00001" in txt:
+        return "Ya existe un registro con esa clave en Oracle (por ejemplo, un RUT repetido)."
     if "ORA-02291" in txt:
-        return "El camión, el cliente o el arriendo elegido no existe en Oracle."
+        return "Un dato elegido (camión, cliente, comuna, tipo o estado civil) no existe en Oracle."
+    if "ORA-12899" in txt or "ORA-01438" in txt:
+        return "Un valor es demasiado largo o demasiado grande para su columna en Oracle. Revisa los datos."
     if "ORA-00942" in txt:
         return "Falta una tabla en Oracle (¿ya creaste la tabla MULTA?). Detalle: " + txt
     if "DPY-6005" in txt or "ORA-12541" in txt or "DPY-6001" in txt:
@@ -190,6 +194,18 @@ SQL_CLIENTES = """
 SELECT numrun_cli, dvrun_cli, pnombre_cli, snombre_cli, appaterno_cli
 FROM cliente
 ORDER BY appaterno_cli, pnombre_cli
+"""
+
+SQL_TIPOS_CLIENTE = "SELECT id_tipo_cli, nombre_tipo_cli FROM tipo_cliente ORDER BY nombre_tipo_cli"
+SQL_ESTADOS_CIVILES = "SELECT id_estado_civil, nombre_estado_civil FROM estado_civil ORDER BY nombre_estado_civil"
+SQL_COMUNAS = "SELECT id_comuna, nombre_comuna FROM comuna ORDER BY nombre_comuna"
+
+SQL_INSERTAR_CLIENTE = """
+INSERT INTO cliente (numrun_cli, dvrun_cli, appaterno_cli, apmaterno_cli, pnombre_cli, snombre_cli,
+                     direccion, celular_cli, fono_fijo_cli, renta, fecha_nac_cli, id_comuna,
+                     id_tipo_cli, id_estado_civil)
+VALUES (:p_run, :p_dv, :p_ap, :p_am, :p_pn, :p_sn, :p_dir, :p_cel, :p_fono, :p_renta, :p_nac, :p_com,
+        :p_tipo, :p_ec)
 """
 
 
@@ -423,6 +439,8 @@ ICONOS = {
     "documento": ('<path d="M6 3.5h8l4 4v13H6z"/><path d="M14 3.5v4h4"/><path d="M9 12.5h6M9 16h6"/>'),
     "enchufe": ('<path d="M9 3v5M15 3v5"/><path d="M6.5 8h11v3.5a5.5 5.5 0 0 1-11 0z"/><path d="M12 17v4"/>'),
     "usuario": '<circle cx="12" cy="8" r="3.8"/><path d="M4.5 20.2c.9-3.9 3.7-6.1 7.5-6.1s6.6 2.2 7.5 6.1"/>',
+    "usuario_mas": ('<circle cx="10" cy="8" r="3.8"/><path d="M3.5 20.2c.9-3.9 3.4-6.1 6.5-6.1 1.2 0 2.3.3 3.2.8"/>'
+                    '<path d="M18 14v6M15 17h6"/>'),
     "salir": '<path d="M10 4H5.5A1.5 1.5 0 0 0 4 5.5v13A1.5 1.5 0 0 0 5.5 20H10"/><path d="M15 8l4 4-4 4M19 12H9"/>',
 }
 
@@ -554,6 +572,9 @@ __CHIPS__
 [data-baseweb="popover"] li:hover { background: rgba(255,255,255,.08) !important; }
 .stApp [data-baseweb="tag"] { background: rgba(77,163,255,.22) !important; color: __ACENTO__ !important; border-radius: 8px; }
 .stApp [data-baseweb="tag"] span { color: __ACENTO__ !important; }
+
+/* texto de ejemplo de los campos: más apagado que lo que escribe la persona */
+.stApp input::placeholder, .stApp textarea::placeholder { color: #6E6E6E !important; opacity: 1; }
 
 /* botones */
 .stApp button[kind="primary"], .stApp [data-testid="stBaseButton-primary"], .stApp [data-testid="stBaseButton-primaryFormSubmit"] {
@@ -948,6 +969,149 @@ def pagina_clientes():
     mostrar_pipeline("Clientes · documentos del cliente ($match)", [{"$match": {"cliente.rut": rut}}])
 
 
+PATRON_NOMBRE = re.compile(r"[A-Za-zÁÉÍÓÚÜÑáéíóúüñ][A-Za-zÁÉÍÓÚÜÑáéíóúüñ' -]*")
+
+
+def partir_rut(texto):
+    """'12.345.678-5' -> (12345678, '5'). Lanza ValueError si el formato no sirve."""
+    limpio = re.sub(r"[.\s]", "", texto or "").upper()
+    m = re.fullmatch(r"(\d{7,8})-([0-9K])", limpio)
+    if not m:
+        raise ValueError("Escribe el RUT con guion y dígito verificador, por ejemplo 12.345.678-5.")
+    return int(m.group(1)), m.group(2)
+
+
+def digito_verificador(numero):
+    """Dígito verificador chileno (módulo 11)."""
+    suma = sum(int(d) * f for d, f in zip(reversed(str(numero)), [2, 3, 4, 5, 6, 7] * 2))
+    resto = 11 - suma % 11
+    return "0" if resto == 11 else "K" if resto == 10 else str(resto)
+
+
+def limpiar_texto(texto):
+    """Quita espacios sobrantes y deja el texto en mayúsculas, como están los datos de Oracle."""
+    return " ".join((texto or "").split()).upper()
+
+
+def telefono_o_error(texto, etiqueta, errores):
+    """Devuelve el teléfono como número, None si está vacío, o agrega un error."""
+    limpio = re.sub(r"[\s+]", "", texto or "")
+    if not limpio:
+        return None
+    if not re.fullmatch(r"\d{7,15}", limpio):
+        errores.append(f"{etiqueta}: escribe solo números, entre 7 y 15 dígitos.")
+        return None
+    return int(limpio)
+
+
+def pagina_nuevo_cliente():
+    encabezado("Nuevo cliente", "Registrar un cliente",
+               "Se guarda en Oracle. En MongoDB aparecerá junto con su primer arriendo, porque ahí el cliente va embebido.")
+    if "cliente_creado" in st.session_state:
+        st.success(st.session_state.pop("cliente_creado"))
+    with oracle() as conn:
+        tipos = {t["id_tipo_cli"]: t["nombre_tipo_cli"] for t in fetch(conn, SQL_TIPOS_CLIENTE)}
+        estados = {e["id_estado_civil"]: e["nombre_estado_civil"] for e in fetch(conn, SQL_ESTADOS_CIVILES)}
+        comunas = {c["id_comuna"]: c["nombre_comuna"] for c in fetch(conn, SQL_COMUNAS)}
+
+    v = st.session_state.get("version_cliente", 0)  # cambia al guardar, para dejar el formulario vacío
+    with st.container(border=True):
+        with st.form(f"form_cliente_{v}", border=False):
+            separador("usuario", "Datos personales")
+            a, b = st.columns(2)
+            rut = a.text_input("RUT con dígito verificador", placeholder="12.345.678-5", key=f"nc_rut_{v}")
+            nacimiento = b.date_input("Fecha de nacimiento (opcional)", value=None, key=f"nc_nac_{v}",
+                                      min_value=dt.date(1900, 1, 1), max_value=dt.date.today(), format="DD/MM/YYYY")
+            c, d = st.columns(2)
+            pnombre = c.text_input("Primer nombre", max_chars=30, key=f"nc_pn_{v}")
+            snombre = d.text_input("Segundo nombre (opcional)", max_chars=30, key=f"nc_sn_{v}")
+            e, f = st.columns(2)
+            appaterno = e.text_input("Apellido paterno", max_chars=30, key=f"nc_ap_{v}")
+            apmaterno = f.text_input("Apellido materno", max_chars=30, key=f"nc_am_{v}")
+
+            separador("documento", "Contacto")
+            direccion = st.text_input("Dirección", max_chars=60, key=f"nc_dir_{v}")
+            g, h, i = st.columns(3)
+            comuna = g.selectbox("Comuna (opcional)", [None] + list(comunas), key=f"nc_com_{v}",
+                                 format_func=lambda x: "Sin comuna" if x is None else comunas[x])
+            celular = h.text_input("Celular (opcional)", placeholder="56912345678", max_chars=16, key=f"nc_cel_{v}")
+            fono = i.text_input("Teléfono fijo (opcional)", placeholder="224567890", max_chars=16, key=f"nc_fono_{v}")
+
+            separador("moneda", "Datos comerciales")
+            j, k, m = st.columns(3)
+            renta = j.number_input("Renta mensual (CLP)", min_value=0, max_value=9999999, value=None, step=10000,
+                                   placeholder="300000", key=f"nc_renta_{v}")
+            tipo = k.selectbox("Tipo de cliente", list(tipos), index=None, placeholder="Elige una opción",
+                               key=f"nc_tipo_{v}", format_func=lambda x: tipos[x].title())
+            estado = m.selectbox("Estado civil", list(estados), index=None, placeholder="Elige una opción",
+                                 key=f"nc_ec_{v}", format_func=lambda x: estados[x].capitalize())
+            guardar = st.form_submit_button("Registrar cliente", type="primary")
+
+    if not guardar:
+        return
+
+    errores = []
+    numrun = dv = None
+    try:
+        numrun, dv = partir_rut(rut)
+    except ValueError as e:
+        errores.append(str(e))
+    datos = {}
+    for clave, valor, etiqueta in [("pn", pnombre, "Primer nombre"), ("ap", appaterno, "Apellido paterno"),
+                                   ("am", apmaterno, "Apellido materno")]:
+        limpio = limpiar_texto(valor)
+        if not limpio:
+            errores.append(f"{etiqueta}: es obligatorio.")
+        elif not PATRON_NOMBRE.fullmatch(limpio):
+            errores.append(f"{etiqueta}: usa solo letras.")
+        datos[clave] = limpio
+    datos["sn"] = limpiar_texto(snombre) or None
+    if datos["sn"] and not PATRON_NOMBRE.fullmatch(datos["sn"]):
+        errores.append("Segundo nombre: usa solo letras.")
+    datos["dir"] = limpiar_texto(direccion)
+    if not datos["dir"]:
+        errores.append("Dirección: es obligatoria.")
+    if renta is None or int(renta) <= 0:
+        errores.append("Renta mensual: escribe un monto mayor a 0.")
+    if tipo is None:
+        errores.append("Tipo de cliente: elige una opción.")
+    if estado is None:
+        errores.append("Estado civil: elige una opción.")
+    cel = telefono_o_error(celular, "Celular", errores)
+    fijo = telefono_o_error(fono, "Teléfono fijo", errores)
+
+    try:
+        with oracle() as conn:
+            if numrun is not None:  # primero se revisa si el RUT ya existe, y recién después su dígito
+                previo = fetch(conn, "SELECT pnombre_cli, snombre_cli, appaterno_cli FROM cliente "
+                                     "WHERE numrun_cli = :p_run", {"p_run": numrun})
+                if previo:
+                    errores.append(f"Ya existe un cliente con el RUT {formato_rut(numrun)}: {nombre_cliente(previo[0])}.")
+                elif dv != digito_verificador(numrun):
+                    errores.append(f"El dígito verificador no corresponde: para {formato_rut(numrun)} "
+                                   f"debería ser {digito_verificador(numrun)}.")
+            if errores:
+                st.error("**Revisa estos datos antes de guardar:**\n\n" + "\n".join(f"- {t}" for t in errores))
+                return
+            cur = conn.cursor()
+            cur.execute(SQL_INSERTAR_CLIENTE, {
+                "p_run": numrun, "p_dv": dv, "p_ap": datos["ap"], "p_am": datos["am"], "p_pn": datos["pn"],
+                "p_sn": datos["sn"], "p_dir": datos["dir"], "p_cel": cel, "p_fono": fijo, "p_renta": int(renta),
+                "p_nac": dt.datetime.combine(nacimiento, dt.time.min) if nacimiento else None,
+                "p_com": comuna, "p_tipo": tipo, "p_ec": estado,
+            })
+            conn.commit()
+    except oracledb.Error as e:
+        st.error(error_oracle(e))
+        return
+    nombre = nombre_cliente({"pnombre_cli": datos["pn"], "snombre_cli": datos["sn"], "appaterno_cli": datos["ap"]})
+    st.session_state["cliente_creado"] = (
+        f"Cliente {nombre} (RUT {formato_rut(numrun)}-{dv}) guardado en Oracle. Ya puedes elegirlo en "
+        "Nuevo arriendo; en MongoDB aparecerá con su primer arriendo.")
+    st.session_state["version_cliente"] = v + 1
+    st.rerun()
+
+
 def pagina_nuevo_arriendo():
     encabezado("Nuevo arriendo", "Registrar un arriendo",
                "Se guarda en Oracle (el trigger valida las fechas) y se refleja al tiro en MongoDB.")
@@ -1224,6 +1388,7 @@ def pagina_sincronizacion():
 PAGINAS = {
     "Dashboard": (pagina_dashboard, "panel"),
     "Clientes": (pagina_clientes, "usuario"),
+    "Nuevo cliente": (pagina_nuevo_cliente, "usuario_mas"),
     "Nuevo arriendo": (pagina_nuevo_arriendo, "camion"),
     "Multas": (pagina_multas, "alerta"),
     "Arriendos": (pagina_arriendos, "lista"),

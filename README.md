@@ -160,6 +160,7 @@ La app prueba las dos conexiones antes de entrar y avisa cuál falló. Las contr
 | --- | --- |
 | Dashboard | Indicadores y gráficos calculados en MongoDB, con la consulta de cada widget a la vista |
 | Clientes | Búsqueda por nombre o RUT y ficha con estado, saldo por cobrar, arriendos y multas |
+| Nuevo cliente | Registra un cliente en Oracle con RUT validado (módulo 11) y avisa si el RUT ya existe. En MongoDB aparece con su primer arriendo |
 | Nuevo arriendo | Registra un arriendo en Oracle (el trigger valida las fechas) y lo refleja en MongoDB |
 | Multas | Registrar multa, cambiar su estado y condonar las pendientes de un cliente |
 | Arriendos | Consulta con filtros, documento completo de cada arriendo y eliminación |
@@ -167,7 +168,7 @@ La app prueba las dos conexiones antes de entrar y avisa cuál falló. Las contr
 
 ## Cómo funciona la sincronización
 
-- **Automática al actuar.** Cada acción de la app (registrar un arriendo o una multa, cambiar un estado, eliminar) se guarda primero en Oracle con `COMMIT` y enseguida en MongoDB. Si MongoDB no responde, el dato queda a salvo en Oracle y la app avisa que hay que sincronizar.
+- **Automática al actuar.** Cada acción de la app (registrar un arriendo o una multa, cambiar un estado, eliminar) se guarda primero en Oracle con `COMMIT` y enseguida en MongoDB. Registrar un cliente solo escribe en Oracle: como en MongoDB el cliente va dentro de cada arriendo, llega allá con su primer arriendo. Si MongoDB no responde, el dato queda a salvo en Oracle y la app avisa que hay que sincronizar.
 - **Manual para reparar.** Si alguien modifica Oracle por fuera de la app (por ejemplo, desde SQL Developer), la app no se entera. El botón **Sincronizar todo** copia todo desde Oracle con un `ReplaceOne` en lote (upsert) y elimina de MongoDB los documentos que ya no existen en Oracle.
 
 Operadores de MongoDB que se usan para reflejar los cambios:
