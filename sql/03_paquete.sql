@@ -80,9 +80,11 @@ CREATE OR REPLACE PACKAGE pkg_truck_rental AS
   e_rut_invalido        EXCEPTION;
   e_tipo_multa_invalido EXCEPTION;
   e_arriendo_devuelto   EXCEPTION;
+  e_patente_invalida    EXCEPTION;
   PRAGMA EXCEPTION_INIT(e_rut_invalido, -20010);
   PRAGMA EXCEPTION_INIT(e_tipo_multa_invalido, -20013);
   PRAGMA EXCEPTION_INIT(e_arriendo_devuelto, -20015);
+  PRAGMA EXCEPTION_INIT(e_patente_invalida, -20017);
 
   -- Funciones (se pueden usar tambien dentro de un SELECT)
   FUNCTION fn_dv_rut(p_numrun IN NUMBER) RETURN VARCHAR2;           -- con parametro
@@ -95,6 +97,11 @@ CREATE OR REPLACE PACKAGE pkg_truck_rental AS
     p_pnombre IN VARCHAR2, p_snombre IN VARCHAR2, p_direccion IN VARCHAR2,
     p_celular IN NUMBER, p_fono_fijo IN NUMBER, p_renta IN NUMBER, p_fecha_nac IN DATE,
     p_id_comuna IN NUMBER, p_id_tipo_cli IN VARCHAR2, p_id_estado_civil IN NUMBER);
+
+  PROCEDURE sp_registrar_camion(
+    p_patente IN VARCHAR2, p_color IN VARCHAR2, p_motor IN VARCHAR2, p_anio IN NUMBER,
+    p_valor_dia IN NUMBER, p_valor_garantia IN NUMBER, p_id_tipo IN VARCHAR2,
+    p_numrun_emp IN NUMBER, p_id_marca IN NUMBER);
 
   PROCEDURE sp_registrar_arriendo(
     p_patente IN VARCHAR2, p_numrun IN NUMBER, p_inicio IN DATE, p_dias IN NUMBER,
@@ -199,6 +206,26 @@ CREATE OR REPLACE PACKAGE BODY pkg_truck_rental AS
     WHEN DUP_VAL_ON_INDEX THEN                   -- predefinida por Oracle
       RAISE_APPLICATION_ERROR(-20011, 'Ya existe un cliente con el RUT ' || p_run || '.');
   END sp_registrar_cliente;
+
+  PROCEDURE sp_registrar_camion(
+    p_patente IN VARCHAR2, p_color IN VARCHAR2, p_motor IN VARCHAR2, p_anio IN NUMBER,
+    p_valor_dia IN NUMBER, p_valor_garantia IN NUMBER, p_id_tipo IN VARCHAR2,
+    p_numrun_emp IN NUMBER, p_id_marca IN NUMBER) IS
+  BEGIN
+    IF p_patente IS NULL OR NOT REGEXP_LIKE(p_patente, '^[A-Z0-9]{6}$') THEN
+      RAISE e_patente_invalida;                  -- definida por el usuario
+    END IF;
+    -- valor_garantia_dia puede ir NULL: la Evaluacion 2 aplica entonces la garantia por defecto
+    INSERT INTO camion (nro_patente, color, motor, anio, valor_arriendo_dia, valor_garantia_dia,
+                        id_tipo_camion, numrun_emp, id_marca)
+    VALUES (p_patente, p_color, p_motor, p_anio, p_valor_dia, p_valor_garantia,
+            p_id_tipo, p_numrun_emp, p_id_marca);
+  EXCEPTION
+    WHEN e_patente_invalida THEN
+      RAISE_APPLICATION_ERROR(-20017, UNISTR('La patente debe tener 6 letras o n\00FAmeros en may\00FAscula, por ejemplo AB1234.'));
+    WHEN DUP_VAL_ON_INDEX THEN                   -- predefinida por Oracle
+      RAISE_APPLICATION_ERROR(-20018, UNISTR('Ya existe un cami\00F3n con la patente ') || p_patente || '.');
+  END sp_registrar_camion;
 
   PROCEDURE sp_registrar_arriendo(
     p_patente IN VARCHAR2, p_numrun IN NUMBER, p_inicio IN DATE, p_dias IN NUMBER,

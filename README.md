@@ -164,6 +164,7 @@ La app prueba las dos conexiones antes de entrar y avisa cuál falló. Las contr
 | Dashboard | Indicadores y gráficos calculados en MongoDB, con la consulta de cada widget a la vista |
 | Clientes | Búsqueda por nombre o RUT y ficha con estado, saldo por cobrar, arriendos y multas |
 | Nuevo cliente | Registra un cliente en Oracle con `sp_registrar_cliente`, con RUT validado (módulo 11) y aviso si el RUT ya existe. En MongoDB aparece con su primer arriendo |
+| Nuevo camión | Registra un camión en Oracle con `sp_registrar_camion` (patente de 6 caracteres, marca, tipo, color, motor, valores y empleado responsable). En MongoDB aparece con su primer arriendo |
 | Nuevo arriendo | Registra un arriendo en Oracle con `sp_registrar_arriendo` (el trigger valida las fechas), avisa si el cliente tiene multas pendientes y lo refleja en MongoDB |
 | Multas | Registrar multa, cambiar su estado, condonar las pendientes de un cliente y calcular la cobranza por cliente en Oracle |
 | Arriendos | Consulta con filtros y eliminación; registro de devoluciones (con multa por retraso opcional) y auditoría del trigger de Oracle |
@@ -194,10 +195,10 @@ Las escrituras en Oracle no son SQL suelto: la app llama al paquete `PKG_TRUCK_R
 | `fn_dv_rut(p_numrun)` | Función con parámetro (módulo 11) | Nuevo cliente |
 | `fn_deuda_cliente(p_numrun)` | Función con parámetro | Aviso en Nuevo arriendo |
 | `fn_total_pendiente` | Función sin parámetros | Cobranza (comparación con MongoDB) |
-| `sp_registrar_cliente`, `sp_registrar_arriendo`, `sp_registrar_multa`, `sp_registrar_devolucion` | Procedimientos con parámetros (los dos últimos devuelven un valor con `OUT`) | Nuevo cliente, Nuevo arriendo, Multas y Arriendos |
+| `sp_registrar_cliente`, `sp_registrar_camion`, `sp_registrar_arriendo`, `sp_registrar_multa`, `sp_registrar_devolucion` | Procedimientos con parámetros (los tres últimos devuelven un valor con `OUT`) | Nuevo cliente, Nuevo camión, Nuevo arriendo, Multas y Arriendos |
 | `sp_generar_resumen_cobranza` | Procedimiento sin parámetros: tres loops anidados con cursores con parámetros y un `RECORD` | Multas, pestaña Cobranza en Oracle |
 | `t_tipos_multa` (`VARRAY`) y `r_cobranza` (`RECORD`) | Tipos compuestos públicos | Validación del tipo de multa y acumulación de la cobranza |
-| `e_rut_invalido`, `e_tipo_multa_invalido`, `e_arriendo_devuelto` | Excepciones del usuario (ORA-20010, 20013 y 20015) | Mensajes de la app |
+| `e_rut_invalido`, `e_tipo_multa_invalido`, `e_arriendo_devuelto`, `e_patente_invalida` | Excepciones del usuario (ORA-20010, 20013, 20015 y 20017) | Mensajes de la app |
 | `DUP_VAL_ON_INDEX`, `NO_DATA_FOUND` | Excepciones predefinidas de Oracle | RUT repetido y camión, cliente o arriendo inexistente |
 | `fn_tipo_multa_valido`, `pr_validar_rut` y el `VARRAY` interno | Elementos privados del cuerpo | No se pueden llamar desde fuera |
 
@@ -271,7 +272,7 @@ truck-rental/
 | No se pudo conectar con Oracle (`ORA-12541`, `DPY-6005`) | Enciende `OracleServiceXE` y el listener; revisa host, puerto y servicio `XEPDB1` |
 | Falta una tabla en Oracle (`ORA-00942`) | Ejecuta `SELECT USER FROM dual;` y corre `sql/02_multa_y_trigger.sql` y `sql/03_paquete.sql` desde la conexión `alumno` |
 | Falta el paquete `PKG_TRUCK_RENTAL` (`PLS-00201`) | Corre `sql/03_paquete.sql` desde `alumno`; si ya lo corriste, revisa la consulta de `user_errors` del final del script |
-| Mensajes `ORA-20010` a `ORA-20016` | Son validaciones del paquete (RUT, tipo de multa, arriendo inexistente o ya devuelto); el texto dice qué corregir |
+| Mensajes `ORA-20010` a `ORA-20018` | Son validaciones del paquete (RUT, tipo de multa, arriendo inexistente o ya devuelto, patente inválida o repetida); el texto dice qué corregir |
 | El trigger de Oracle rechazó el registro (`ORA-20001`) | La fecha de devolución es anterior al inicio; corrígela |
 | Usuario o contraseña de MongoDB incorrectos | Usa el usuario de base de datos de Atlas, no tu cuenta |
 | MongoDB Atlas no respondió | Agrega tu IP actual en Network Access y revisa tu internet |
