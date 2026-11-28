@@ -33,6 +33,7 @@ from pymongo import MongoClient, ReplaceOne
 from pymongo.errors import PyMongoError
 
 COLECCION = "arriendos_historicos"
+COLECCION_MANT = "mantenimiento_camiones"  # coleccion referenciada (Evaluacion 3)
 GARANTIA_POR_DEFECTO = 100000  # regla de la Evaluacion 2: NVL(garantia, 100000)
 TIPOS_MULTA = ["RETRASO", "DAÑO", "GRUA"]
 
@@ -126,6 +127,11 @@ def mongo_uri(usuario, clave, host):
 def coleccion():
     cfg = st.session_state["cfg"]
     return _cliente_mongo(cfg["m_uri"])[cfg["m_db"]][COLECCION]
+
+
+def coleccion_mantenimiento():
+    cfg = st.session_state["cfg"]
+    return _cliente_mongo(cfg["m_uri"])[cfg["m_db"]][COLECCION_MANT]
 
 
 @contextmanager
@@ -410,6 +416,13 @@ PIPE_LISTA_CLIENTES = [
                 "tipo": {"$first": "$cliente.tipo_cliente"}, "arriendos": {"$sum": 1}}},
     {"$sort": {"nombre": 1}},
 ]
+PIPE_LOOKUP = [  # igual al de la Evaluacion 3: cada arriendo trae el taller de su camion (LEFT JOIN)
+    {"$lookup": {"from": COLECCION_MANT, "localField": "camion.patente", "foreignField": "patente",
+                 "as": "info_mantenimiento"}},
+    {"$project": {"id_oracle": 1, "camion.patente": 1, "camion.marca": 1, "cliente.nombre": 1,
+                  "info_mantenimiento.taller": 1, "info_mantenimiento.ultimo_mantenimiento": 1}},
+    {"$sort": {"id_oracle": 1, "_id": 1}},
+]
 PIPE_TOTAL_MULTAS = [
     {"$group": {"_id": None, "n": {"$sum": {"$size": {"$ifNull": ["$multas", []]}}}}},
 ]
@@ -468,6 +481,8 @@ ICONOS = {
                    '<path d="M18 3v5M15.5 5.5h5"/>'),
     "usuario_mas": ('<circle cx="10" cy="8" r="3.8"/><path d="M3.5 20.2c.9-3.9 3.4-6.1 6.5-6.1 1.2 0 2.3.3 3.2.8"/>'
                     '<path d="M18 14v6M15 17h6"/>'),
+    "herramienta": ('<path d="M15.2 3.8a4.6 4.6 0 0 0-4.3 6.2L4.2 16.7a2 2 0 0 0 2.8 2.8L13.7 12.8'
+                    'a4.6 4.6 0 0 0 6.2-4.3l-2.9 2.9-2.6-.4-.4-2.6 2.9-2.9a4.6 4.6 0 0 0-1.7-.7z"/>'),
     "salir": '<path d="M10 4H5.5A1.5 1.5 0 0 0 4 5.5v13A1.5 1.5 0 0 0 5.5 20H10"/><path d="M15 8l4 4-4 4M19 12H9"/>',
 }
 
@@ -1592,6 +1607,111 @@ def auditoria_oracle():
         st.markdown(tabla_html(["N°", "Usuario", "Fecha", "Acción"], tabla, derecha=("N°",)), unsafe_allow_html=True)
 
 
+def pagina_mantenimiento():
+    col = coleccion()
+    mant = coleccion_mantenimiento()
+    encabezado("Mantenimiento", "Mantenimiento de camiones",
+               "El historial de taller vive en una colección aparte de MongoDB (referenciación) y se une "
+               "a los arriendos con $lookup.")
+    if "mant_msg" in st.session_state:
+        st.success(st.session_state.pop("mant_msg"))
+    t1, t2 = st.tabs(["Arriendos con su taller", "Registrar mantenimiento"])
+    with t1:
+        lookup_mantenimiento(col, mant)
+    with t2:
+        registrar_mantenimiento(mant)
+
+
+def lookup_mantenimiento(col, mant):
+    st.caption("Cada arriendo se une con el último mantenimiento de su camión. Si el camión no tiene "
+               "registro, el arriendo igual aparece (como un LEFT JOIN).")
+    docs = list(col.aggregate(PIPE_LOOKUP))
+    if not docs:
+        st.info("Todavía no hay arriendos en MongoDB. Ve a **Sincronización** y presiona *Sincronizar todo*.")
+        return
+    con_taller = sum(1 for d in docs if d.get("info_mantenimiento"))
+    with st.container(key="sync_kpis"):
+        a, b, c = st.columns(3)
+        a.metric("Camiones con mantenimiento", mant.count_documents({}))
+        b.metric("Arriendos con taller", con_taller)
+        c.metric("Arriendos sin registro", len(docs) - con_taller)
+
+    filas = []
+    for d in docs:
+        info = max(d.get("info_mantenimiento") or [{}], key=lambda x: x.get("ultimo_mantenimiento") or dt.datetime.min)
+        filas.append([
+            d["_id"], d["camion"]["patente"], d["camion"].get("marca", "—"),
+            d.get("cliente", {}).get("nombre", "—"), info.get("taller", "—"),
+            fecha(info.get("ultimo_mantenimiento")),
+            chip("Con taller", "verde") if info.get("taller") else chip("Sin registro", "gris"),
+        ])
+    with st.container(border=True):
+        pagina, n_pag, total_pag = paginar(filas, 10, clave="pagina_mant")
+        st.markdown(tabla_html(["Arriendo", "Patente", "Marca", "Cliente", "Taller", "Último mantenimiento", "Estado"],
+                               pagina), unsafe_allow_html=True)
+        if total_pag > 1:
+            st.caption(f"Página {n_pag} de {total_pag}")
+    mostrar_pipeline("$lookup entre arriendos_historicos y mantenimiento_camiones", PIPE_LOOKUP)
+
+
+def registrar_mantenimiento(mant):
+    st.caption("Se guarda solo en MongoDB (no existe en Oracle). Cada camión tiene un registro con su último "
+               "mantenimiento: si ya existía, se actualiza.")
+    with oracle() as conn:
+        cam = {c["nro_patente"]: c for c in fetch(conn, SQL_CAMIONES)}
+    v = st.session_state.get("version_mant", 0)  # cambia al guardar, para dejar el formulario vacío
+    with st.container(border=True):
+        with st.form(f"form_mant_{v}", border=False):
+            a, b, c = st.columns(3)
+            patente = a.selectbox("Camión", list(cam), index=None, placeholder="Elige una opción", key=f"mant_pat_{v}",
+                                  format_func=lambda p: f"{p} · {cam[p]['nombre_marca']} · {cam[p]['nombre_tipo_camion']}")
+            taller = b.text_input("Taller", placeholder="Taller Central", max_chars=40, key=f"mant_taller_{v}")
+            cuando = c.date_input("Fecha del último mantenimiento", dt.date.today(), max_value=dt.date.today(),
+                                  key=f"mant_fecha_{v}")
+            guardar = st.form_submit_button("Guardar mantenimiento", type="primary")
+    if guardar:
+        errores = []
+        taller_limpio = " ".join((taller or "").split())  # respeta mayúsculas y minúsculas del nombre
+        if patente is None:
+            errores.append("Camión: elige una opción.")
+        if len(taller_limpio) < 3:
+            errores.append("Taller: escribe el nombre del taller (mínimo 3 letras).")
+        if cuando is None:
+            errores.append("Fecha: elige una fecha.")
+        if errores:
+            st.error("**Revisa estos datos antes de guardar:**\n\n" + "\n".join(f"- {t}" for t in errores))
+        else:
+            try:
+                existia = mant.count_documents({"patente": patente}) > 0
+                mant.update_one({"patente": patente},
+                                {"$set": {"ultimo_mantenimiento": dt.datetime.combine(cuando, dt.time.min),
+                                          "taller": taller_limpio}}, upsert=True)
+            except PyMongoError as e:
+                st.error(error_mongo(e))
+            else:
+                st.session_state["mant_msg"] = (
+                    f"Mantenimiento del camión {patente} {'actualizado' if existia else 'guardado'} en MongoDB: "
+                    f"{taller_limpio}, {fecha(cuando)}.")
+                st.session_state["version_mant"] = v + 1
+                st.rerun()
+
+    registros = {d["patente"]: d for d in mant.find().sort("patente", 1)}
+    if registros:
+        with st.expander("Eliminar un registro de mantenimiento"):
+            st.warning("Borra el registro de esa patente en MongoDB (deleteOne). Los arriendos no se tocan.")
+            a_borrar = st.selectbox("Camión", list(registros), key="mant_borrar",
+                                    format_func=lambda p: f"{p} · {registros[p].get('taller', '—')}")
+            ok = st.checkbox("Confirmo que quiero eliminarlo", key="mant_borrar_ok")
+            if st.button("Eliminar mantenimiento", disabled=not ok):
+                try:
+                    mant.delete_one({"patente": a_borrar})
+                except PyMongoError as e:
+                    st.error(error_mongo(e))
+                else:
+                    st.session_state["mant_msg"] = f"Registro de mantenimiento del camión {a_borrar} eliminado."
+                    st.rerun()
+
+
 def pagina_sincronizacion():
     col = coleccion()
     encabezado("Sincronización", "Sincronización Oracle → MongoDB",
@@ -1644,6 +1764,7 @@ PAGINAS = {
     "Nuevo arriendo": (pagina_nuevo_arriendo, "camion"),
     "Multas": (pagina_multas, "alerta"),
     "Arriendos": (pagina_arriendos, "lista"),
+    "Mantenimiento": (pagina_mantenimiento, "herramienta"),
     "Sincronización": (pagina_sincronizacion, "sync"),
 }
 

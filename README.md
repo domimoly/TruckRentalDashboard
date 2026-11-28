@@ -129,7 +129,7 @@ Resultado esperado después del paso 3: 5 multas, de las cuales 3 están pendien
 3. En **Network Access**, agrega tu IP actual. Si cambias de red o de computador, agrégala de nuevo.
 4. En **Connect > Drivers**, copia el servidor (la parte `cluster0.xxxxx.mongodb.net` de la cadena de conexión).
 
-La base `truck_rental_db` y la colección `arriendos_historicos` se crean solas en la primera sincronización.
+La base `truck_rental_db` y la colección `arriendos_historicos` se crean solas en la primera sincronización. La colección `mantenimiento_camiones` (la de la Evaluación 3) se crea sola al guardar el primer mantenimiento desde la app, o se reutiliza si ya la tienes en Atlas.
 
 ## Ejecutar la app
 
@@ -168,11 +168,13 @@ La app prueba las dos conexiones antes de entrar y avisa cuál falló. Las contr
 | Nuevo arriendo | Registra un arriendo en Oracle con `sp_registrar_arriendo` (el trigger valida las fechas), avisa si el cliente tiene multas pendientes y lo refleja en MongoDB |
 | Multas | Registrar multa, cambiar su estado, condonar las pendientes de un cliente y calcular la cobranza por cliente en Oracle |
 | Arriendos | Consulta con filtros y eliminación; registro de devoluciones (con multa por retraso opcional) y auditoría del trigger de Oracle |
+| Mantenimiento | Une cada arriendo con el taller de su camión usando `$lookup` sobre la colección `mantenimiento_camiones` (los arriendos sin registro igual aparecen) y permite guardar o eliminar el mantenimiento de un camión. Esta información vive solo en MongoDB |
 | Sincronización | Compara Oracle y MongoDB y permite volver a copiar todo desde Oracle |
 
 ## Cómo funciona la sincronización
 
 - **Automática al actuar.** Cada acción de la app (registrar un arriendo, una multa o una devolución, cambiar un estado, eliminar) se guarda primero en Oracle con `COMMIT` y enseguida en MongoDB. Registrar un cliente solo escribe en Oracle: como en MongoDB el cliente va dentro de cada arriendo, llega allá con su primer arriendo. Si MongoDB no responde, el dato queda a salvo en Oracle y la app avisa que hay que sincronizar.
+- **Mantenimiento no se sincroniza.** El historial de taller solo existe en MongoDB (referenciación), por eso **Sincronizar todo** no lo toca.
 - **Manual para reparar.** Si alguien modifica Oracle por fuera de la app (por ejemplo, desde SQL Developer), la app no se entera. El botón **Sincronizar todo** copia todo desde Oracle con un `ReplaceOne` en lote (upsert) y elimina de MongoDB los documentos que ya no existen en Oracle.
 
 Operadores de MongoDB que se usan para reflejar los cambios:
@@ -185,6 +187,9 @@ Operadores de MongoDB que se usan para reflejar los cambios:
 | Registrar devolución | `update_one` con `$set` sobre `fechas.devolucion` |
 | Nuevo arriendo y sincronización | `replace_one` / `bulk_write` con `upsert` |
 | Eliminar arriendo | `delete_one` |
+| Ver arriendos con su taller | `aggregate` con `$lookup` y `$project` hacia `mantenimiento_camiones` |
+| Guardar mantenimiento de un camión | `update_one` con `$set` y `upsert` sobre `mantenimiento_camiones` (un registro por patente) |
+| Eliminar mantenimiento | `delete_one` sobre `mantenimiento_camiones` |
 
 ## Paquete PL/SQL de Oracle
 
