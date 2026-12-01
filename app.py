@@ -119,7 +119,18 @@ def _cliente_mongo(uri):
     return MongoClient(uri, serverSelectionTimeoutMS=8000)
 
 
+def limpiar_host_mongo(host):
+    """Deja solo el servidor: quita espacios, el prefijo mongodb+srv:// y todo lo que va desde la primera /."""
+    host = (host or "").strip()
+    if "://" in host:
+        host = host.split("://", 1)[1]
+    if "@" in host:  # por si pegan la cadena completa usuario:clave@servidor
+        host = host.rsplit("@", 1)[1]
+    return host.split("/", 1)[0].split("?", 1)[0]
+
+
 def mongo_uri(usuario, clave, host):
+    host = limpiar_host_mongo(host)
     return (f"mongodb+srv://{quote_plus(usuario)}:{quote_plus(clave)}@{host}/"
             "?retryWrites=true&w=majority&appName=TruckRental")
 
