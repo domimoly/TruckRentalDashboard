@@ -108,7 +108,7 @@ Los scripts están en la carpeta [`sql/`](sql/). Se ejecutan una sola vez, en es
 | Orden | Archivo | Conectado como | Qué hace |
 | --- | --- | --- | --- |
 | 1 | `sql/01_crear_usuario.sql` | `SYS` en el servicio `XEPDB1` (no en `CDB$ROOT`) | Crea el usuario `alumno` (solo si no existe) |
-| 2 | Script de la clase `1_1_6_crea_pobla_tablas_bd_TRUCK_RENTAL.sql` | `alumno` | Crea las tablas del taller y carga 98 arriendos |
+| 2 | `sql/1_1_6_crea_pobla_tablas_bd_TRUCK_RENTAL.sql` | `alumno` | Crea las tablas del taller y carga 98 arriendos |
 | 3 | `sql/02_multa_y_trigger.sql` | `alumno` | Crea `SEQ_MULTA`, la tabla `MULTA`, el trigger `trg_valida_fecha_devolucion` y cinco multas de ejemplo |
 | 4 | `sql/03_paquete.sql` | `alumno` | Crea la tabla `RESUMEN_COBRANZA`, la auditoría (`AUDITORIA_ARRIENDO` y su trigger de sentencia) y el paquete `PKG_TRUCK_RENTAL` que usa la app |
 
@@ -258,6 +258,7 @@ truck-rental/
 │   └── logo.svg                  # logo de Truck Rental
 ├── sql/
 │   ├── 01_crear_usuario.sql      # usuario alumno
+│   ├── 1_1_6_crea_pobla_tablas_bd_TRUCK_RENTAL.sql  # tablas del taller y 98 arriendos
 │   ├── 02_multa_y_trigger.sql    # tabla MULTA, secuencia, trigger y datos de ejemplo
 │   └── 03_paquete.sql            # paquete PKG_TRUCK_RENTAL, auditoría y tabla de cobranza
 └── README.md
@@ -296,11 +297,3 @@ Proyecto del taller de base de datos (BDY1103), Duoc UC.
 - Dominga Ruiz
 - Jenifer Galiz
 - Daniel Gonzalez
-
-<!--
-Capturas de pantalla (agrégalas cuando tengas la app corriendo con tus datos y quita este comentario):
-
-![Inicio de sesión](assets/capturas/login.png)
-![Dashboard](assets/capturas/dashboard.png)
-![Ficha de cliente](assets/capturas/clientes.png)
--->
