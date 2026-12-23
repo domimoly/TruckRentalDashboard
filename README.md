@@ -57,6 +57,7 @@ MongoDB guarda cada arriendo como un documento autosuficiente y calcula el dashb
 - Dashboard ejecutivo con cuatro indicadores y cuatro gráficos, todos calculados en MongoDB.
 - Ficha de cliente: se busca por nombre o RUT y muestra su estado, su saldo por cobrar, sus arriendos y sus multas.
 - Registro de arriendos y de multas en Oracle, con reflejo inmediato en MongoDB.
+- Control de disponibilidad: no deja arrendar el mismo camión dos veces en las mismas fechas.
 - Cambio de estado de multas (pendiente, pagada, condonada) y condonación por cliente.
 - Consulta y eliminación de arriendos.
 - Página de sincronización que compara las dos bases y, si hace falta, vuelve a copiar todo desde Oracle.

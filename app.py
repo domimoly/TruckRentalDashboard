@@ -243,6 +243,13 @@ FROM resumen_cobranza
 ORDER BY monto_pendiente DESC, numrun_cli
 """
 
+SQL_ARRIENDOS_CAMION = """
+SELECT id_arriendo, fecha_ini_arriendo, dias_solicitados, fecha_devolucion
+FROM arriendo_camion
+WHERE nro_patente = :p_patente
+ORDER BY fecha_ini_arriendo
+"""
+
 SQL_TIPOS_CLIENTE = "SELECT id_tipo_cli, nombre_tipo_cli FROM tipo_cliente ORDER BY nombre_tipo_cli"
 SQL_ESTADOS_CIVILES = "SELECT id_estado_civil, nombre_estado_civil FROM estado_civil ORDER BY nombre_estado_civil"
 SQL_COMUNAS = "SELECT id_comuna, nombre_comuna FROM comuna ORDER BY nombre_comuna"
@@ -372,8 +379,10 @@ PIPE_GARANTIAS = [
     {"$group": {"_id": "$finanzas.garantia_aplicada", "cantidad": {"$sum": 1}}},
     {"$project": {"_id": 0, "Tipo_Garantia": "$_id", "Cantidad_Arriendos": "$cantidad"}},
 ]
-PIPE_RENTABILIDAD = [
-    {"$addFields": {"total_multas": {"$sum": "$multas.monto"}}},
+PIPE_RENTABILIDAD = [  # una multa condonada no se cobra: no suma
+    {"$addFields": {"cobrables": {"$filter": {"input": "$multas", "as": "m",
+                                              "cond": {"$ne": ["$$m.estado", "CONDONADA"]}}}}},
+    {"$addFields": {"total_multas": {"$sum": "$cobrables.monto"}}},
     {"$addFields": {"ingreso_total": {"$add": ["$finanzas.total_arriendo", "$total_multas"]}}},
     {"$group": {"_id": "$camion.patente", "Ingreso_Total": {"$sum": "$ingreso_total"}}},
     {"$sort": {"Ingreso_Total": -1}},
@@ -879,7 +888,7 @@ def pagina_dashboard():
     c3, c4 = st.columns(2)
     with c3:
         with st.container(border=True):
-            titulo_tarjeta("Rentabilidad real por camión", "Top 10 por patente: arriendos más multas, en pesos")
+            titulo_tarjeta("Rentabilidad real por camión", "Top 10 por patente: arriendos más multas sin condonar, en pesos")
             df = a_df(col.aggregate(PIPE_RENTABILIDAD)).rename(columns={"_id": "Patente"}).head(10)
             if not df.empty:
                 mostrar_grafico(grafico_barras(df, "Patente", "Ingreso_Total"))
@@ -1259,6 +1268,20 @@ def pagina_nuevo_camion():
     st.rerun()
 
 
+def arriendo_que_choca(arriendos, inicio, termino):
+    """Primer arriendo del camion que se cruza con esas fechas, o None.
+    Si todavia no lo devuelven, el camion sigue ocupado al menos hoy."""
+    dia = dt.timedelta(days=1)
+    manana = dt.datetime.combine(dt.date.today(), dt.time.min) + dia
+    termino = max(termino, inicio + dia)
+    for a in arriendos:
+        desde = a["fecha_ini_arriendo"]
+        hasta = a["fecha_devolucion"] or max(desde + dia * int(a["dias_solicitados"] or 0), manana)
+        if desde < termino and inicio < hasta:
+            return a
+    return None
+
+
 def pagina_nuevo_arriendo():
     encabezado("Nuevo arriendo", "Registrar un arriendo",
                "Se guarda en Oracle con el procedimiento sp_registrar_arriendo (el trigger valida las fechas) y se refleja al tiro en MongoDB.")
@@ -1294,13 +1317,21 @@ def pagina_nuevo_arriendo():
         registrar = st.button("Registrar arriendo", type="primary")
 
     if registrar:
+        desde = dt.datetime.combine(inicio, dt.time.min)
+        hasta = dt.datetime.combine(devolucion, dt.time.min) if devolucion else None
         try:
             with oracle() as conn:
+                choque = arriendo_que_choca(fetch(conn, SQL_ARRIENDOS_CAMION, {"p_patente": patente}),
+                                            desde, hasta or desde + dt.timedelta(days=dias))
+                if choque:
+                    st.error(f"El camión {patente} ya está arrendado en esas fechas (arriendo "
+                             f"#{int(choque['id_arriendo'])}, desde el {fecha(choque['fecha_ini_arriendo'])}). "
+                             "Elige otro camión u otras fechas.")
+                    return
                 cur = conn.cursor()
                 salida = cur.var(int)
                 cur.callproc("pkg_truck_rental.sp_registrar_arriendo", [
-                    patente, int(run), dt.datetime.combine(inicio, dt.time.min), dias,
-                    dt.datetime.combine(devolucion, dt.time.min) if devolucion else None, salida])
+                    patente, int(run), desde, dias, hasta, salida])
                 nuevo_id = int(salida.getvalue())
                 conn.commit()
                 st.success(f"Arriendo #{nuevo_id} guardado en Oracle.")
