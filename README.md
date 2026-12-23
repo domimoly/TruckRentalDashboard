@@ -43,7 +43,7 @@
 Truck Rental es el proyecto del taller de bases de datos (BDY1103, Duoc UC) sobre una empresa de arriendo de camiones.
 Parte del modelo relacional en Oracle y lo lleva a un modelo de documentos en MongoDB.
 
-El profesor pidió dos cosas, y la app resuelve ambas con una sola página web:
+El encargo tenía dos partes, y la app resuelve ambas con una sola página web:
 
 1. Una interfaz "según Oracle", cuyos datos se reflejan en MongoDB.
 2. Una interfaz de MongoDB más amigable que Atlas o la consola.
@@ -89,8 +89,8 @@ flowchart LR
 ## Instalación
 
 ```bash
-git clone https://github.com/<usuario>/truck-rental.git
-cd truck-rental
+git clone https://github.com/domimoly/TruckRentalDashboard.git
+cd TruckRentalDashboard
 
 # opcional pero recomendado: entorno virtual
 python -m venv .venv
@@ -248,7 +248,7 @@ La garantía `POR DEFECTO` se aplica cuando el camión no tiene garantía propia
 ## Estructura del proyecto
 
 ```text
-truck-rental/
+TruckRentalDashboard/
 ├── app.py                        # toda la aplicación (conexiones, sincronización, páginas y estilos)
 ├── requirements.txt              # dependencias de Python
 ├── config_local.example.json     # valores de ejemplo para el formulario de conexión
