@@ -61,7 +61,7 @@ def estilo_grafico(fig, leyenda=False, alto=300):
         hoverlabel=dict(bgcolor="#1E1E1E", font_color=TEXTO, bordercolor="#1E1E1E"),
         legend=dict(font=dict(color="#D6D6D6"), bgcolor="rgba(0,0,0,0)"),
     )
-    fig.update_xaxes(title=None, showgrid=False, linecolor=BORDE, tickfont=dict(color=APAGADO))
+    fig.update_xaxes(title=None, showgrid=False, linecolor=BORDE, tickfont=dict(color=APAGADO), automargin=True)
     fig.update_yaxes(title=None, gridcolor="rgba(255,255,255,0.07)", zeroline=False, tickfont=dict(color=APAGADO),
                      automargin=True, tickformat="~s")
     return fig
@@ -99,7 +99,7 @@ def paginar(filas, por_pagina=10, clave="pagina_tabla"):
     n_pag = max(1, -(-len(filas) // por_pagina))
     pag = 1
     if n_pag > 1:
-        with st.container(key="paginas"):
+        with st.container(key=f"paginas_{clave}"):
             elegida = st.segmented_control("Página", list(range(1, n_pag + 1)), default=1, key=clave,
                                            label_visibility="collapsed")
         pag = elegida or 1

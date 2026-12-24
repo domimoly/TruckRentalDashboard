@@ -179,7 +179,7 @@ __CHIPS__
 [data-testid="stCode"], .stCodeBlock { border-radius: 14px; }
 
 /* paginacion */
-.st-key-paginas [role="radiogroup"], .st-key-paginas [data-baseweb="button-group"] { gap: .4rem; }
+[class*="st-key-paginas"] [role="radiogroup"], [class*="st-key-paginas"] [data-baseweb="button-group"] { gap: .4rem; }
 
 /* inicio de sesion */
 .st-key-login { max-width: 470px; margin: 5vh auto 2rem; background: __TARJETA__; border: 1px solid __BORDE__;
