@@ -1,12 +1,9 @@
-import base64
 import datetime as dt
-import html
 import json
 import re
 
 import oracledb
 import pandas as pd
-import plotly.express as px
 import streamlit as st
 from pymongo.errors import PyMongoError
 
@@ -35,6 +32,7 @@ from truck.consultas import (
     SQL_TIPOS_CLIENTE,
     fetch_arriendos,
 )
+from truck.estilos import inyectar_estilos, logo
 from truck.pipelines import (
     PIPE_CLIENTES_PEND,
     PIPE_DETALLE_PEND,
@@ -63,398 +61,21 @@ from truck.texto import (
     sin_tildes,
     telefono_o_error,
 )
-
-
-def mostrar_pipeline(titulo, pipeline):
-    with st.expander(f"Ver la consulta de MongoDB · {titulo}"):
-        st.code(json.dumps(pipeline, indent=2, ensure_ascii=False), language="json")
-
-
-def a_df(cursor):
-    return pd.DataFrame(list(cursor))
-
-
-FONDO = "#000000"
-LATERAL = "#0A0A0A"
-TARJETA = "#161616"
-CAMPO = "#232323"
-BORDE = "rgba(255,255,255,0.11)"
-TEXTO = "#F5F5F5"
-APAGADO = "#9A9A9A"
-ACENTO = "#4DA3FF"
-LILA = "#7C5CE0"
-TINTA = "#0B0F19"
-PALETA = ["#4DA3FF", "#FFD23F", "#35B8A5", "#B04CC9", "#F0508A", "#41BCD6", "#7C5CE0", "#FF6B57"]
-TONOS = {"naranja": "#FFD23F", "verde": "#35B8A5", "lila": "#B76CE0", "celeste": "#4DA3FF", "gris": "#9A9A9A"}
-KPI_COLORES = [("#3D8BF2", "#FFFFFF"), ("#8E3FB0", "#FFFFFF"), ("#2E9688", "#FFFFFF"), ("#FFD23F", "#1A1400")]
-ESTADO_TONO = {"PENDIENTE": "naranja", "PAGADA": "verde", "CONDONADA": "lila"}
-
-ICONOS = {
-    "camion": ('<path d="M2 6.6A1.6 1.6 0 0 1 3.6 5H13a1.6 1.6 0 0 1 1.6 1.6V16H2z"/>'
-               '<path d="M14.6 9h3.1l3.3 3.6V16h-6.4"/>'
-               '<circle cx="7" cy="17.6" r="2"/><circle cx="17.4" cy="17.6" r="2"/>'),
-    "panel": ('<rect x="3.5" y="12" width="4" height="8" rx="1.2"/>'
-              '<rect x="10" y="4" width="4" height="16" rx="1.2"/>'
-              '<rect x="16.5" y="9" width="4" height="11" rx="1.2"/>'),
-    "alerta": '<path d="M12 3.6 21.4 19.6H2.6z"/><path d="M12 10v4.4"/><path d="M12 17.2v.1"/>',
-    "lista": '<path d="M8.5 6.5H20M8.5 12H20M8.5 17.5H20"/><path d="M4.2 6.5h.1M4.2 12h.1M4.2 17.5h.1"/>',
-    "sync": ('<path d="M20 11a8 8 0 0 0-14.3-4.6L4 8.4"/><path d="M4 4v4.4h4.4"/>'
-             '<path d="M4 13a8 8 0 0 0 14.3 4.6l1.7-2"/><path d="M20 20v-4.4h-4.4"/>'),
-    "base": ('<ellipse cx="12" cy="6" rx="7.5" ry="3"/><path d="M4.5 6v6c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3V6"/>'
-             '<path d="M4.5 12v6c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3v-6"/>'),
-    "moneda": ('<circle cx="12" cy="12" r="8.5"/><path d="M12 7v10"/>'
-               '<path d="M14.6 9.4c-.4-1-1.4-1.5-2.6-1.5-1.5 0-2.6.7-2.6 1.8 0 2.5 5.2 1.3 5.2 3.8 0 1.1-1.1 1.8-2.6 1.8-1.3 0-2.3-.6-2.7-1.6"/>'),
-    "reloj": '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.2V12l3.2 2"/>',
-    "documento": ('<path d="M6 3.5h8l4 4v13H6z"/><path d="M14 3.5v4h4"/><path d="M9 12.5h6M9 16h6"/>'),
-    "enchufe": ('<path d="M9 3v5M15 3v5"/><path d="M6.5 8h11v3.5a5.5 5.5 0 0 1-11 0z"/><path d="M12 17v4"/>'),
-    "usuario": '<circle cx="12" cy="8" r="3.8"/><path d="M4.5 20.2c.9-3.9 3.7-6.1 7.5-6.1s6.6 2.2 7.5 6.1"/>',
-    "camion_mas": ('<path d="M2 8.6A1.6 1.6 0 0 1 3.6 7H12a1.6 1.6 0 0 1 1.6 1.6V16H2z"/>'
-                   '<path d="M13.6 10h3.5l3 3.4V16h-6.5"/>'
-                   '<circle cx="6.5" cy="17.6" r="2"/><circle cx="16.6" cy="17.6" r="2"/>'
-                   '<path d="M18 3v5M15.5 5.5h5"/>'),
-    "usuario_mas": ('<circle cx="10" cy="8" r="3.8"/><path d="M3.5 20.2c.9-3.9 3.4-6.1 6.5-6.1 1.2 0 2.3.3 3.2.8"/>'
-                    '<path d="M18 14v6M15 17h6"/>'),
-    "herramienta": ('<path d="M15.2 3.8a4.6 4.6 0 0 0-4.3 6.2L4.2 16.7a2 2 0 0 0 2.8 2.8L13.7 12.8'
-                    'a4.6 4.6 0 0 0 6.2-4.3l-2.9 2.9-2.6-.4-.4-2.6 2.9-2.9a4.6 4.6 0 0 0-1.7-.7z"/>'),
-    "salir": '<path d="M10 4H5.5A1.5 1.5 0 0 0 4 5.5v13A1.5 1.5 0 0 0 5.5 20H10"/><path d="M15 8l4 4-4 4M19 12H9"/>',
-}
-
-
-def svg(nombre, tam=20, color="currentColor", ancho=1.8):
-    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{tam}" height="{tam}" viewBox="0 0 24 24" '
-            f'fill="none" stroke="{color}" stroke-width="{ancho}" stroke-linecap="round" '
-            f'stroke-linejoin="round">{ICONOS[nombre]}</svg>')
-
-
-def svg_uri(nombre):
-    """El icono como data URI, para usarlo de mascara CSS (toma el color del texto)."""
-    return "data:image/svg+xml;base64," + base64.b64encode(svg(nombre, 24, "#000").encode()).decode()
-
-
-def logo(tam=40):
-    return (f'<span class="tr-logo" style="width:{tam}px;height:{tam}px;border-radius:{tam * 0.3:.0f}px">'
-            f'{svg("camion", int(tam * 0.6), "#FFFFFF", 1.9)}</span>')
-
-
-CSS_BASE = """
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
-
-html, body, .stApp, .stApp p, .stApp label, .stApp h1, .stApp h2, .stApp h3, .stApp li, .stApp td, .stApp th,
-.stApp button, .stApp input, .stApp textarea, .stApp [data-baseweb] {
-  font-family: 'Inter', 'Segoe UI', system-ui, sans-serif;
-}
-.stApp { background: __FONDO__; color: __TEXTO__; }
-[data-testid="stHeader"] { background: transparent; }
-[data-testid="stAppDeployButton"], [data-testid="stDecoration"], [data-testid="stStatusWidget"],
-[data-testid="stHeaderActionElements"] { display: none !important; }
-[data-testid="stMainBlockContainer"], .block-container {
-  padding: 2.4rem 3rem 4rem; max-width: 1480px;
-}
-h1, h2, h3 { color: __TEXTO__; letter-spacing: -0.01em; }
-h1 { font-size: 1.7rem !important; font-weight: 600 !important; padding: 0 0 .2rem !important; margin: 0; }
-[data-testid="stCaptionContainer"], .stApp small { color: __APAGADO__; }
-hr { border-color: __BORDE__; }
-
-/* migas de pan + titulo */
-.tr-migas { color: __APAGADO__; font-size: .85rem; margin-bottom: .35rem; }
-.tr-migas b { color: __TEXTO__; font-weight: 500; }
-.tr-migas span { margin: 0 .4rem; opacity: .5; }
-
-/* barra lateral */
-[data-testid="stSidebar"] { background: __LATERAL__; border-right: 1px solid __BORDE__; }
-[data-testid="stSidebar"] [data-testid="stSidebarContent"] { padding-top: .6rem; }
-.tr-marca { display: flex; align-items: center; gap: .75rem; padding: .9rem .4rem 1.3rem; }
-.tr-marca b { font-size: 1.12rem; font-weight: 600; color: __TEXTO__; letter-spacing: -.01em; }
-.tr-logo { display: inline-flex; align-items: center; justify-content: center; flex: none;
-  background: linear-gradient(135deg, __ACENTO__, __LILA__); }
-.tr-seccion { color: __APAGADO__; font-size: .78rem; padding: .2rem .6rem .5rem; }
-[data-testid="stSidebar"] [role="radiogroup"] { gap: .15rem; }
-[data-testid="stSidebar"] [data-testid="stRadioOption"] {
-  padding: .62rem .8rem; border-radius: 12px; width: 100%; cursor: pointer; margin: 0;
-  color: __TEXTO__; transition: background .15s;
-}
-[data-testid="stSidebar"] [data-testid="stRadioOption"]:hover { background: rgba(255,255,255,.05); }
-[data-testid="stSidebar"] [data-testid="stRadioOption"][data-selected="true"] { background: rgba(255,255,255,.10); }
-[data-testid="stSidebar"] [data-testid="stRadioOption"] > div > div:first-child { display: none; }
-[data-testid="stSidebar"] [data-testid="stRadioOption"] p { font-size: .95rem; display: flex; align-items: center; gap: .7rem; color: __TEXTO__; }
-[data-testid="stSidebar"] [data-testid="stRadioOption"] p::before {
-  content: ""; width: 19px; height: 19px; flex: none; background-color: currentColor; opacity: .85;
-  -webkit-mask: var(--icono) center / contain no-repeat; mask: var(--icono) center / contain no-repeat;
-}
-.tr-conexion { background: rgba(255,255,255,.04); border: 1px solid __BORDE__; border-radius: 14px;
-  padding: .85rem 1rem; margin: 1.6rem 0 .7rem; font-size: .85rem; }
-.tr-conexion div { display: flex; align-items: center; gap: .55rem; padding: .18rem 0; color: __TEXTO__; }
-.tr-conexion small { color: __APAGADO__; margin-left: auto; font-size: .78rem; }
-.tr-punto { width: 8px; height: 8px; border-radius: 50%; background: __VERDE__; flex: none; }
-
-/* tarjetas */
-[data-testid="stVerticalBlockBorderWrapper"]:has(> div > [data-testid="stVerticalBlock"] > [data-testid="stElementContainer"] .tr-tarjeta),
-div[class*="st-key-tarjeta"] {
-  background: __TARJETA__; border: 1px solid __BORDE__; border-radius: 22px; padding: 1.4rem 1.5rem;
-}
-[data-testid="stVerticalBlockBorderWrapper"] { border-color: __BORDE__ !important; border-radius: 22px; background: __TARJETA__; }
-.tr-card-t { font-size: 1.02rem; font-weight: 600; color: __TEXTO__; margin-bottom: .15rem; }
-.tr-card-s { font-size: .82rem; color: __APAGADO__; margin-bottom: .6rem; }
-
-/* indicadores (st.metric como tarjetas de color) */
-.st-key-kpis [data-testid="stMetric"], .st-key-sync_kpis [data-testid="stMetric"] {
-  border-radius: 20px; padding: 1.25rem 1.4rem; background: var(--kpi-bg, #4DA3FF); position: relative; min-height: 112px;
-}
-[data-testid="stMetric"] [data-testid="stMetricLabel"] p { color: var(--kpi-fg, __TINTA__); font-size: .92rem; font-weight: 500; opacity: .92; }
-[data-testid="stMetric"] [data-testid="stMetricValue"] { color: var(--kpi-fg, __TINTA__); font-size: 1.9rem; font-weight: 600; letter-spacing: -.02em; }
-.st-key-kpis [data-testid="stMetric"]::after {
-  content: ""; position: absolute; top: 1.2rem; right: 1.3rem; width: 24px; height: 24px; background: var(--kpi-fg, __TINTA__); opacity: .85;
-  -webkit-mask: var(--icono) center / contain no-repeat; mask: var(--icono) center / contain no-repeat;
-}
-
-/* ficha del cliente */
-.tr-ficha { display: flex; align-items: center; gap: 1.6rem; flex-wrap: wrap; padding: .4rem .2rem; }
-.tr-avatar { width: 92px; height: 92px; border-radius: 50%; flex: none; display: flex; align-items: center; justify-content: center;
-  font-size: 2.1rem; font-weight: 600; color: #FFFFFF; background: linear-gradient(135deg, __ACENTO__, __LILA__); letter-spacing: .02em; }
-.tr-ficha-datos { flex: 1; min-width: 260px; }
-.tr-ficha-nombre { font-size: 2.3rem; font-weight: 600; letter-spacing: -.02em; line-height: 1.15; color: __TEXTO__; }
-.tr-ficha-sub { color: __APAGADO__; font-size: 1.05rem; margin: .35rem 0 .8rem; }
-.tr-ficha-chips { display: flex; gap: 1.4rem; flex-wrap: wrap; font-size: 1rem; }
-.tr-ficha-chips .tr-chip { font-size: 1.02rem; }
-.tr-ficha-saldo { text-align: right; padding-left: 1.5rem; }
-.tr-ficha-saldo small { display: block; color: __APAGADO__; font-size: .9rem; margin-bottom: .2rem; }
-.tr-ficha-saldo b { font-size: 2.6rem; font-weight: 600; letter-spacing: -.02em; color: __TEXTO__; }
-.tr-ficha-saldo b.deuda { color: #FFD23F; }
-
-/* tablas propias */
-.tr-tabla-wrap { overflow-x: auto; }
-.tr-tabla { width: 100%; border-collapse: collapse; font-size: .9rem; }
-.tr-tabla th { text-align: left; color: __APAGADO__; font-weight: 500; font-size: .82rem; padding: .7rem .8rem;
-  border-bottom: 1px solid __BORDE__; white-space: nowrap; }
-.tr-tabla td { padding: .72rem .8rem; border-bottom: 1px solid rgba(255,255,255,.05); color: __TEXTO__; white-space: nowrap; }
-.tr-tabla tbody tr:hover td { background: rgba(255,255,255,.035); }
-.tr-tabla .r { text-align: right; }
-.tr-chip { display: inline-flex; align-items: center; gap: .45rem; font-size: .86rem; }
-.tr-chip i { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
-__CHIPS__
-.tr-vacio { color: __APAGADO__; padding: 1.2rem .4rem; }
-
-/* formularios */
-.stApp label p, [data-testid="stWidgetLabel"] p { color: #CFCFCF; font-size: .86rem; }
-.stApp input, .stApp textarea, .stApp [data-baseweb="select"] > div, .stApp [data-baseweb="input"],
-.stApp [data-baseweb="base-input"] {
-  background-color: __CAMPO__ !important; color: __TEXTO__ !important; border-color: __BORDE__ !important; border-radius: 12px !important;
-}
-.stApp [data-baseweb="select"] > div:focus-within, .stApp [data-baseweb="input"]:focus-within { border-color: __ACENTO__ !important; }
-.stApp [data-baseweb="select"] span, .stApp [data-baseweb="select"] div { color: __TEXTO__; }
-[data-baseweb="popover"] ul, [data-baseweb="popover"] [role="listbox"] { background: #1E1E1E !important; }
-[data-baseweb="popover"] li { color: __TEXTO__ !important; }
-[data-baseweb="popover"] li:hover { background: rgba(255,255,255,.08) !important; }
-.stApp [data-baseweb="tag"] { background: rgba(77,163,255,.22) !important; color: __ACENTO__ !important; border-radius: 8px; }
-.stApp [data-baseweb="tag"] span { color: __ACENTO__ !important; }
-
-/* texto de ejemplo de los campos: más apagado que lo que escribe la persona */
-.stApp input::placeholder, .stApp textarea::placeholder { color: #6E6E6E !important; opacity: 1; }
-
-/* botones */
-.stApp button[kind="primary"], .stApp [data-testid="stBaseButton-primary"], .stApp [data-testid="stBaseButton-primaryFormSubmit"] {
-  background: __ACENTO__; color: __TINTA__; border: 0; border-radius: 12px; font-weight: 600; padding: .55rem 1.3rem;
-}
-.stApp button[kind="primary"]:hover, .stApp [data-testid="stBaseButton-primary"]:hover,
-.stApp [data-testid="stBaseButton-primaryFormSubmit"]:hover { background: #7DBBFF; color: __TINTA__; border: 0; }
-.stApp button[kind="primary"] p, .stApp [data-testid="stBaseButton-primary"] p,
-.stApp [data-testid="stBaseButton-primaryFormSubmit"] p { color: __TINTA__; font-weight: 600; }
-.stApp button[kind="secondary"], .stApp [data-testid="stBaseButton-secondary"] {
-  background: rgba(255,255,255,.06); color: __TEXTO__; border: 1px solid __BORDE__; border-radius: 12px;
-}
-.stApp button[kind="secondary"]:hover, .stApp [data-testid="stBaseButton-secondary"]:hover { border-color: __ACENTO__; color: __ACENTO__; }
-.stApp button:disabled { opacity: .45; }
-
-/* colores que Streamlit toma del tema claro del sistema operativo */
-[data-testid="stMain"] *, [data-testid="stSidebar"] *, [data-baseweb="popover"] * { border-color: __BORDE__; }
-[data-testid="stSidebarCollapseButton"] button, [data-testid="stSidebarCollapseButton"] svg,
-[data-testid="stExpandSidebarButton"] button, [data-testid="stExpandSidebarButton"] svg { color: __TEXTO__ !important; }
-[data-testid="stMainMenu"] button, [data-testid="stMainMenu"] svg { color: __TEXTO__ !important; }
-[data-testid="stCode"], [data-testid="stCode"] pre, [data-testid="stCode"] code { background: #0F0F0F !important; }
-[data-testid="stCode"] code, [data-testid="stCode"] code span { color: #D8D8D8; }
-[data-baseweb="calendar"], [data-baseweb="calendar"] > div { background: #1E1E1E !important; color: __TEXTO__ !important; }
-[data-baseweb="calendar"] button, [data-baseweb="calendar"] div[role="gridcell"], [data-baseweb="calendar"] [role="button"] { color: __TEXTO__; }
-[data-baseweb="calendar"] select, [data-baseweb="calendar"] [data-baseweb="select"] * { background: transparent !important; color: __TEXTO__ !important; }
-
-[data-testid="stDateInputField"]:focus-within { border-color: __ACENTO__ !important; }
-[role="spinbutton"]:focus { background-color: rgba(77,163,255,.40) !important; color: __TEXTO__ !important; }
-[role="gridcell"][aria-selected="true"] > div, [role="gridcell"] > div[data-selected="true"] { background-color: __ACENTO__ !important; color: __TINTA__ !important; }
-
-[data-testid="stTextInputRootElement"], [data-testid="stMain"] [role="group"], [data-testid="stNumberInputContainer"],
-[data-testid="stSelectbox"] [data-baseweb="select"] > div, [data-testid="stMultiSelect"] [data-baseweb="select"] > div {
-  background-color: __CAMPO__ !important; border-color: __BORDE__ !important; color: __TEXTO__;
-}
-[data-testid="stCheckbox"] label > div:first-of-type { background-color: __CAMPO__; border-color: rgba(255,255,255,.3); }
-.tr-tabla th, .tr-tabla td { border: 0; border-bottom: 1px solid rgba(255,255,255,.07); }
-.tr-tabla th { border-bottom-color: __BORDE__; }
-.tr-tabla, .tr-tabla thead, .tr-tabla tbody, .tr-tabla tr { border: 0 !important; }
-
-/* pestanas, acordeones, avisos, codigo */
-[role="tablist"] { gap: 1.4rem; border-bottom: 1px solid __BORDE__; }
-[data-testid="stTab"], [data-testid="stTab"] p { color: __APAGADO__; background: transparent; }
-[data-testid="stTab"][aria-selected="true"], [data-testid="stTab"][aria-selected="true"] p { color: __TEXTO__; }
-[data-testid="stTab"] .react-aria-SelectionIndicator { background-color: __ACENTO__ !important; height: 2px; }
-
-/* controles que Streamlit pinta de rojo por defecto */
-.stApp button[data-variant="segmented_control"] {
-  background: rgba(255,255,255,.05); color: __TEXTO__; border: 1px solid __BORDE__; border-radius: 10px; min-width: 2.4rem;
-}
-.stApp button[data-variant="segmented_control"] p { color: inherit; }
-.stApp button[data-variant="segmented_control"][aria-checked="true"] { background: __ACENTO__; color: __TINTA__; border-color: __ACENTO__; }
-.stApp [data-testid="stCheckbox"] label:has(input:checked) > div:first-of-type { background-color: __ACENTO__ !important; border-color: __ACENTO__ !important; }
-.stApp [data-testid="stMain"] [data-testid="stRadioOption"][data-selected="true"] > div > div:first-child > div { background-color: __ACENTO__ !important; }
-.stApp [data-testid="stMain"] [data-testid="stRadioOption"][data-selected="true"] > div > div:first-child { background-color: __CAMPO__ !important; border-color: __ACENTO__ !important; }
-.stApp [data-testid="stMain"] [data-testid="stRadioOption"] > div > div:first-child { border-color: rgba(255,255,255,.3); }
-[data-testid="stExpander"] { border: 1px solid __BORDE__ !important; border-radius: 14px; background: rgba(255,255,255,.025); }
-[data-testid="stExpander"] summary { color: #D6D6D6; font-size: .88rem; }
-[data-testid="stAlert"] { background: transparent; }
-[data-testid="stAlertContainer"] { border-radius: 14px; border: 1px solid __BORDE__; }
-[data-testid="stAlertContainer"] > div { background: transparent !important; }
-[data-testid="stAlertContainer"]:has([data-testid="stAlertContentInfo"]) { background: rgba(77,163,255,.15); color: #CFE5FF; }
-[data-testid="stAlertContainer"]:has([data-testid="stAlertContentSuccess"]) { background: rgba(53,184,165,.16); color: #C9F2EC; }
-[data-testid="stAlertContainer"]:has([data-testid="stAlertContentWarning"]) { background: rgba(255,210,63,.16); color: #FFE9A3; }
-[data-testid="stAlertContainer"]:has([data-testid="stAlertContentError"]) { background: rgba(255,107,87,.16); color: #FFC9C2; }
-[data-testid="stAlertContainer"] p { color: inherit; }
-[data-testid="stCode"], .stCodeBlock { border-radius: 14px; }
-
-/* paginacion */
-.st-key-paginas [role="radiogroup"], .st-key-paginas [data-baseweb="button-group"] { gap: .4rem; }
-
-/* inicio de sesion */
-.st-key-login { max-width: 470px; margin: 5vh auto 2rem; background: __TARJETA__; border: 1px solid __BORDE__;
-  border-radius: 28px; padding: 2.6rem 2.4rem 2rem; box-shadow: 0 24px 60px rgba(0,0,0,.25); }
-.tr-login-cab { text-align: center; margin-bottom: 1.4rem; }
-.tr-login-cab .tr-logo { margin-bottom: 1rem; }
-.tr-login-cab h2 { font-size: 1.5rem; font-weight: 600; margin: 0 0 .35rem; padding: 0; }
-.tr-login-cab p { color: __APAGADO__; font-size: .92rem; margin: 0; }
-.tr-sep { display: flex; align-items: center; gap: .7rem; color: #CFCFCF; font-size: .85rem; margin: 1.2rem 0 .5rem; }
-.tr-sep::after { content: ""; flex: 1; height: 1px; background: __BORDE__; }
-.tr-sep svg { opacity: .9; }
-.tr-nota { color: __APAGADO__; font-size: .78rem; text-align: center; margin: 1rem 0 0; }
-.st-key-login [data-testid="stForm"] { border: 0; padding: 0; }
-.st-key-login [data-testid="stFormSubmitButton"] button { width: 100%; padding: .7rem 1rem; margin-top: .4rem; }
-"""
-
-
-def construir_css(autenticado):
-    css = CSS_BASE
-    chips = "".join(f".c-{n} {{ color: {c}; }} .c-{n} i {{ background: {c}; }}\n" for n, c in TONOS.items())
-    css = css.replace("__CHIPS__", chips)
-    for clave, valor in {
-        "FONDO": FONDO, "LATERAL": LATERAL, "TARJETA": TARJETA, "CAMPO": CAMPO, "BORDE": BORDE, "TEXTO": TEXTO,
-        "APAGADO": APAGADO, "ACENTO": ACENTO, "LILA": LILA, "TINTA": TINTA, "VERDE": TONOS["verde"],
-    }.items():
-        css = css.replace(f"__{clave}__", valor)
-    # iconos del menu lateral (uno por pagina, en el orden de PAGINAS)
-    for i, (nombre, (_, icono)) in enumerate(PAGINAS.items(), start=1):
-        css += (f'\n[data-testid="stSidebar"] [role="radiogroup"] > div:nth-of-type({i}) '
-                f'{{ --icono: url("{svg_uri(icono)}"); }}')
-    # iconos de las 4 tarjetas del dashboard
-    for i, icono in enumerate(["documento", "moneda", "alerta", "reloj"], start=1):
-        css += (f'\n.st-key-kpis [data-testid="stColumn"]:nth-child({i}) [data-testid="stMetric"] '
-                f'{{ --icono: url("{svg_uri(icono)}"); }}')
-    for i, (fondo, texto) in enumerate(KPI_COLORES, start=1):
-        css += (f'\n.st-key-kpis [data-testid="stColumn"]:nth-child({i}) [data-testid="stMetric"], '
-                f'.st-key-sync_kpis [data-testid="stColumn"]:nth-child({i}) [data-testid="stMetric"] '
-                f'{{ --kpi-bg: {fondo}; --kpi-fg: {texto}; }}')
-    if not autenticado:
-        css += ('\n[data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"], '
-                '[data-testid="collapsedControl"] { display: none !important; }')
-    return css
-
-
-def inyectar_estilos(autenticado):
-    st.markdown(f"<style>{construir_css(autenticado)}</style>", unsafe_allow_html=True)
-
-
-class Crudo(str):
-    """Texto que ya es HTML seguro (no se vuelve a escapar)."""
-
-
-def esc(valor):
-    return html.escape(str(valor)).replace("$", "&#36;")
-
-
-def chip(texto, tono):
-    return Crudo(f'<span class="tr-chip c-{tono}"><i></i>{esc(texto)}</span>')
-
-
-def chip_estado(estado):
-    return chip(estado.capitalize(), ESTADO_TONO.get(estado, "gris"))
-
-
-def tabla_html(columnas, filas, derecha=()):
-    """Tabla con el estilo de la app. Cada celda es texto (se escapa) o un Crudo (chip)."""
-    if not filas:
-        return '<div class="tr-vacio">Sin resultados.</div>'
-    cab = "".join(f'<th class="{"r" if c in derecha else ""}">{esc(c)}</th>' for c in columnas)
-    cuerpo = "".join(
-        "<tr>" + "".join(
-            f'<td class="{"r" if c in derecha else ""}">{v if isinstance(v, Crudo) else esc(v)}</td>'
-            for c, v in zip(columnas, fila)) + "</tr>"
-        for fila in filas)
-    return (f'<div class="tr-tabla-wrap"><table class="tr-tabla"><thead><tr>{cab}</tr></thead>'
-            f'<tbody>{cuerpo}</tbody></table></div>')
-
-
-def encabezado(seccion, titulo, descripcion=""):
-    st.markdown(f'<div class="tr-migas">Truck Rental<span>/</span><b>{esc(seccion)}</b></div>', unsafe_allow_html=True)
-    st.title(titulo)
-    if descripcion:
-        st.caption(descripcion)
-
-
-def titulo_tarjeta(titulo, subtitulo=""):
-    sub = f'<div class="tr-card-s">{esc(subtitulo)}</div>' if subtitulo else ""
-    st.markdown(f'<div class="tr-card-t">{esc(titulo)}</div>{sub}', unsafe_allow_html=True)
-
-
-def estilo_grafico(fig, leyenda=False, alto=300):
-    fig.update_layout(
-        paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)", height=alto, showlegend=leyenda,
-        margin=dict(l=4, r=4, t=6, b=4), font=dict(family="Inter, Segoe UI, sans-serif", color=APAGADO, size=12),
-        hoverlabel=dict(bgcolor="#1E1E1E", font_color=TEXTO, bordercolor="#1E1E1E"),
-        legend=dict(font=dict(color="#D6D6D6"), bgcolor="rgba(0,0,0,0)"),
-    )
-    fig.update_xaxes(title=None, showgrid=False, linecolor=BORDE, tickfont=dict(color=APAGADO))
-    fig.update_yaxes(title=None, gridcolor="rgba(255,255,255,0.07)", zeroline=False, tickfont=dict(color=APAGADO),
-                     automargin=True, tickformat="~s")
-    return fig
-
-
-def grafico_barras(df, x, y, formato=".3s"):
-    fig = px.bar(df, x=x, y=y, color=x, color_discrete_sequence=PALETA, text_auto=formato)
-    fig.update_traces(marker_cornerradius=10, textposition="outside", cliponaxis=False,
-                      textfont=dict(color=APAGADO, size=11))
-    return estilo_grafico(fig)
-
-
-def grafico_dona(df, nombres, valores):
-    fig = px.pie(df, names=nombres, values=valores, hole=0.64, color=nombres,
-                 color_discrete_map={"REAL": "#35B8A5", "POR DEFECTO": "#FFD23F"},
-                 color_discrete_sequence=PALETA)
-    fig.update_traces(textinfo="percent", textfont=dict(color=TINTA, size=12), sort=False,
-                      marker=dict(line=dict(color=TARJETA, width=4)))
-    fig = estilo_grafico(fig, leyenda=True)
-    fig.update_layout(legend=dict(orientation="v", x=1.0, y=0.5, font=dict(color="#D6D6D6")))
-    return fig
-
-
-def mostrar_grafico(fig):
-    st.plotly_chart(fig, theme=None, width="stretch", config={"displayModeBar": False})
-
-
-def paginar(filas, por_pagina=10, clave="pagina_tabla"):
-    """Devuelve (filas de la pagina actual, pagina). Dibuja los numeros de pagina como chips."""
-    n_pag = max(1, -(-len(filas) // por_pagina))
-    pag = 1
-    if n_pag > 1:
-        with st.container(key="paginas"):
-            elegida = st.segmented_control("Página", list(range(1, n_pag + 1)), default=1, key=clave,
-                                           label_visibility="collapsed")
-        pag = elegida or 1
-    ini = (pag - 1) * por_pagina
-    return filas[ini:ini + por_pagina], pag, n_pag
+from truck.ui import (
+    a_df,
+    chip,
+    chip_estado,
+    encabezado,
+    esc,
+    grafico_barras,
+    grafico_dona,
+    mostrar_grafico,
+    mostrar_pipeline,
+    paginar,
+    separador,
+    tabla_html,
+    titulo_tarjeta,
+)
 
 
 def pagina_dashboard():
@@ -1365,10 +986,6 @@ PAGINAS = {
 }
 
 
-def separador(icono, texto):
-    st.markdown(f'<div class="tr-sep">{svg(icono, 16)}<span>{esc(texto)}</span></div>', unsafe_allow_html=True)
-
-
 def pantalla_login():
     v = cargar_por_defecto()
     with st.container(key="login"):
@@ -1432,7 +1049,7 @@ def barra_lateral():
 def main():
     st.set_page_config(page_title="Truck Rental", page_icon=":material/local_shipping:", layout="wide")
     autenticado = "cfg" in st.session_state
-    inyectar_estilos(autenticado)
+    inyectar_estilos([icono for _, icono in PAGINAS.values()], autenticado)
     if not autenticado:
         pantalla_login()
         return
