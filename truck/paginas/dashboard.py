@@ -7,6 +7,7 @@ from truck.pipelines import (
     PIPE_DIAS_MARCA,
     PIPE_FACET,
     PIPE_GARANTIAS,
+    PIPE_INGRESOS_MES,
     PIPE_MULTAS_PEND,
     PIPE_RENTABILIDAD,
     PIPE_TIPO_CLIENTE,
@@ -18,6 +19,7 @@ from truck.ui import (
     encabezado,
     grafico_barras,
     grafico_dona,
+    grafico_meses,
     mostrar_grafico,
     mostrar_pipeline,
     tabla_html,
@@ -82,6 +84,13 @@ def pagina_dashboard():
             if not df.empty:
                 mostrar_grafico(grafico_barras(df, "Marca", "PromedioDiasArriendo", formato=True))
             mostrar_pipeline("Widget 5 · Promedio por marca ($avg)", PIPE_DIAS_MARCA)
+
+    with st.container(border=True):
+        titulo_tarjeta("Ingresos por mes", "Total de arriendos según su fecha de inicio, en pesos")
+        df = a_df(col.aggregate(PIPE_INGRESOS_MES)).rename(columns={"_id": "Mes"})
+        if not df.empty:
+            mostrar_grafico(grafico_meses(df))
+        mostrar_pipeline("Widget 7 · Ingresos por mes ($dateToString + $group)", PIPE_INGRESOS_MES)
 
     with st.container(border=True):
         titulo_tarjeta("Alerta: multas pendientes de cobro", "Multas que todavía no se pagan ni se condonan")

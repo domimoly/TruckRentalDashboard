@@ -32,6 +32,13 @@ PIPE_DIAS_MARCA = [
     {"$sort": {"PromedioDiasArriendo": -1}},
 ]
 
+PIPE_INGRESOS_MES = [
+    {"$match": {"fechas.inicio": {"$type": "date"}}},
+    {"$group": {"_id": {"$dateToString": {"format": "%Y-%m", "date": "$fechas.inicio"}},
+                "Ingresos": {"$sum": "$finanzas.total_arriendo"}, "Arriendos": {"$sum": 1}}},
+    {"$sort": {"_id": 1}},
+]
+
 PIPE_FACET = [
     {"$facet": {
         "Garantias": [

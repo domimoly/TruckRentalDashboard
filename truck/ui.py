@@ -8,6 +8,9 @@ import streamlit as st
 from truck.estilos import APAGADO, BORDE, ESTADO_TONO, PALETA, TARJETA, TEXTO, TINTA, svg
 
 
+MESES = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"]
+
+
 class Crudo(str):
     """Texto que ya es HTML seguro (no se vuelve a escapar)."""
 
@@ -71,6 +74,19 @@ def grafico_barras(df, x, y, formato=".3s"):
     fig = px.bar(df, x=x, y=y, color=x, color_discrete_sequence=PALETA, text_auto=formato)
     fig.update_traces(marker_cornerradius=10, textposition="outside", cliponaxis=False,
                       textfont=dict(color=APAGADO, size=11))
+    return estilo_grafico(fig)
+
+
+def grafico_meses(df):
+    """Barras por mes. Los meses sin arriendos quedan en cero para que se note el vacío."""
+    meses = pd.period_range(df["Mes"].min(), df["Mes"].max(), freq="M")
+    df = df.set_index(pd.PeriodIndex(df["Mes"], freq="M")).reindex(meses)[["Ingresos", "Arriendos"]].fillna(0)
+    fig = px.bar(x=[f"{MESES[m.month - 1]} {m.year}" for m in meses], y=df["Ingresos"],
+                 custom_data=[df["Arriendos"].astype(int)])
+    fig.update_traces(marker_color=PALETA[0], marker_cornerradius=8, cliponaxis=False, textposition="outside",
+                      text=[f"{v / 1e6:.1f}M" if v >= 1e6 else f"{v / 1e3:.0f}k" if v else "" for v in df["Ingresos"]],
+                      textfont=dict(color=APAGADO, size=11),
+                      hovertemplate="%{x}<br>$%{y:,.0f}<br>%{customdata[0]} arriendo(s)<extra></extra>")
     return estilo_grafico(fig)
 
 
