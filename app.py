@@ -9,6 +9,7 @@ from truck.conexion import coleccion, error_mongo, error_oracle, mongo_uri, orac
 from truck.config import cargar_por_defecto
 from truck.estilos import inyectar_estilos, logo
 from truck.paginas.arriendos import pagina_arriendos
+from truck.paginas.calidad import pagina_calidad
 from truck.paginas.clientes import pagina_clientes
 from truck.paginas.dashboard import pagina_dashboard
 from truck.paginas.mantenimiento import pagina_mantenimiento
@@ -28,9 +29,10 @@ PAGINAS = {
     "Multas": (pagina_multas, "alerta"),
     "Arriendos": (pagina_arriendos, "lista"),
     "Mantenimiento": (pagina_mantenimiento, "herramienta"),
+    "Calidad de datos": (pagina_calidad, "revision"),
     "Sincronización": (pagina_sincronizacion, "sync"),
 }
-PAGINAS_VIVAS = ("Dashboard", "Sincronización")  # se vuelven a dibujar cuando llega un cambio
+PAGINAS_VIVAS = ("Dashboard", "Calidad de datos", "Sincronización")  # se vuelven a dibujar cuando llega un cambio
 
 
 def pantalla_login():

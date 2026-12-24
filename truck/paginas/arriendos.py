@@ -6,6 +6,7 @@ import oracledb
 import streamlit as st
 
 from truck.conexion import coleccion, error_oracle, guardar_en_mongo, oracle
+from truck.config import MULTA_POR_DIA
 from truck.consultas import fetch_arriendos
 from truck.paginas.multas import registrar_multa
 from truck.sync import sincronizar_uno
@@ -102,7 +103,7 @@ def registrar_devolucion(col):
             st.warning(f"El arriendo #{pendiente['id']} se devolvió con **{pendiente['dias']} día(s) de retraso**. "
                        "¿Quieres registrar la multa por retraso?")
             monto = int(st.number_input("Monto de la multa (CLP)", min_value=1000, step=1000,
-                                        value=10000 * pendiente["dias"], key="monto_retraso"))
+                                        value=MULTA_POR_DIA * pendiente["dias"], key="monto_retraso"))
             c1, c2 = st.columns(2)
             if c1.button("Registrar multa por retraso", type="primary"):
                 mensajes = registrar_multa(pendiente["id"], "RETRASO", monto, pendiente["dias"], None)

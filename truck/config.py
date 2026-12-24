@@ -5,6 +5,7 @@ RAIZ = Path(__file__).resolve().parent.parent
 
 COLECCION = "arriendos_historicos"
 COLECCION_MANT = "mantenimiento_camiones"  # coleccion referenciada (Evaluacion 3)
+MULTA_POR_DIA = 10000
 GARANTIA_POR_DEFECTO = 100000  # regla de la Evaluacion 2: NVL(garantia, 100000)
 TIPOS_MULTA = ["RETRASO", "DAÑO", "GRUA"]
 

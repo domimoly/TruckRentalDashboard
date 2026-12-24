@@ -76,13 +76,16 @@ def sincronizar_uno(conn, col, id_arriendo):
     return True
 
 
-def sincronizar_todo(conn, col, borrar_pruebas=False):
-    """Copia TODO Oracle a Mongo (equivale al JOIN de 5 tablas, hecho una sola vez)."""
-    arriendos = fetch_arriendos(conn)
+def armar_docs(conn):
     por_arriendo = defaultdict(list)
     for m in fetch_multas(conn):
         por_arriendo[int(m["id_arriendo"])].append(m)
-    docs = [build_doc(a, por_arriendo.get(int(a["id_arriendo"]), [])) for a in arriendos]
+    return [build_doc(a, por_arriendo[int(a["id_arriendo"])]) for a in fetch_arriendos(conn)]
+
+
+def sincronizar_todo(conn, col, borrar_pruebas=False):
+    """Copia TODO Oracle a Mongo (equivale al JOIN de 5 tablas, hecho una sola vez)."""
+    docs = armar_docs(conn)
     nuevos = actualizados = 0
     if docs:
         res = col.bulk_write([ReplaceOne({"_id": d["_id"]}, d, upsert=True) for d in docs])
