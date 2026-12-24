@@ -1,8 +1,5 @@
--- Archivo solo con caracteres ASCII: los acentos y la N con tilde van con UNISTR para que
--- no se estropeen segun la codificacion con que SQL Developer abra el archivo.
--- Ejecutar conectado como ALUMNO (XEPDB1), DESPUES de crear las tablas del taller
--- con el script de la clase 1_1_6_crea_pobla_tablas_bd_TRUCK_RENTAL.sql.
--- Antes de correrlo comprueba:  SELECT USER FROM dual;   (debe responder ALUMNO)
+-- Conectado como ALUMNO, despues de 02_tablas.sql.
+-- Solo ASCII: los acentos van con UNISTR para que no dependan de la codificacion de SQL Developer.
 
 CREATE SEQUENCE SEQ_MULTA START WITH 1;
 

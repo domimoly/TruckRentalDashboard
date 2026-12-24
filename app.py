@@ -82,7 +82,7 @@ def error_oracle(e):
     if codigo:  # mensajes propios del paquete PKG_TRUCK_RENTAL (ORA-20010 a ORA-20029)
         return codigo.group(2).strip()
     if "PLS-00201" in txt or "PLS-00905" in txt or "ORA-04063" in txt:
-        return ("Falta el paquete PKG_TRUCK_RENTAL en Oracle (o no compiló). Ejecuta sql/03_paquete.sql "
+        return ("Falta el paquete PKG_TRUCK_RENTAL en Oracle (o no compiló). Ejecuta sql/04_paquete.sql "
                 "en SQL Developer, conectado como alumno.")
     if "ORA-01017" in txt:
         return "Usuario o contraseña de Oracle incorrectos."
@@ -181,7 +181,7 @@ def probar_conexiones(o_host, o_port, o_serv, o_user, o_pass, m_uri):
         conn.close()
         if not paquete or paquete[0] != "VALID":
             errores.append("Oracle: falta el paquete PKG_TRUCK_RENTAL (o tiene errores de compilación). "
-                           "Ejecuta sql/03_paquete.sql en SQL Developer, conectado como alumno, y vuelve a conectar.")
+                           "Ejecuta sql/04_paquete.sql en SQL Developer, conectado como alumno, y vuelve a conectar.")
     except oracledb.Error as e:
         errores.append("Oracle: " + error_oracle(e))
     try:

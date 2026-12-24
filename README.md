@@ -108,10 +108,10 @@ Los scripts están en la carpeta [`sql/`](sql/). Se ejecutan una sola vez, en es
 
 | Orden | Archivo | Conectado como | Qué hace |
 | --- | --- | --- | --- |
-| 1 | `sql/01_crear_usuario.sql` | `SYS` en el servicio `XEPDB1` (no en `CDB$ROOT`) | Crea el usuario `alumno` (solo si no existe) |
-| 2 | `sql/1_1_6_crea_pobla_tablas_bd_TRUCK_RENTAL.sql` | `alumno` | Crea las tablas del taller y carga 98 arriendos |
-| 3 | `sql/02_multa_y_trigger.sql` | `alumno` | Crea `SEQ_MULTA`, la tabla `MULTA`, el trigger `trg_valida_fecha_devolucion` y cinco multas de ejemplo |
-| 4 | `sql/03_paquete.sql` | `alumno` | Crea la tabla `RESUMEN_COBRANZA`, la auditoría (`AUDITORIA_ARRIENDO` y su trigger de sentencia) y el paquete `PKG_TRUCK_RENTAL` que usa la app |
+| 1 | `sql/01_usuario.sql` | `SYS` en el servicio `XEPDB1` (no en `CDB$ROOT`) | Crea el usuario `alumno` (solo si no existe) |
+| 2 | `sql/02_tablas.sql` | `alumno` | Crea las tablas del taller y carga 98 arriendos |
+| 3 | `sql/03_multas.sql` | `alumno` | Crea `SEQ_MULTA`, la tabla `MULTA`, el trigger `trg_valida_fecha_devolucion` y cinco multas de ejemplo |
+| 4 | `sql/04_paquete.sql` | `alumno` | Crea la tabla `RESUMEN_COBRANZA`, la auditoría (`AUDITORIA_ARRIENDO` y su trigger de sentencia) y el paquete `PKG_TRUCK_RENTAL` que usa la app |
 
 La app no deja iniciar sesión si el paquete del paso 4 no existe o no compiló. Al terminar el paso 4, la primera consulta del script (`user_errors`) no debe devolver filas.
 
@@ -196,7 +196,7 @@ Operadores de MongoDB que se usan para reflejar los cambios:
 
 ## Paquete PL/SQL de Oracle
 
-Las escrituras en Oracle no son SQL suelto: la app llama al paquete `PKG_TRUCK_RENTAL` (`sql/03_paquete.sql`), de modo que cualquier otra aplicación puede reutilizar la misma lógica.
+Las escrituras en Oracle no son SQL suelto: la app llama al paquete `PKG_TRUCK_RENTAL` (`sql/04_paquete.sql`), de modo que cualquier otra aplicación puede reutilizar la misma lógica.
 
 | Objeto | Tipo | Dónde lo usa la app |
 | --- | --- | --- |
@@ -258,10 +258,10 @@ TruckRentalDashboard/
 ├── assets/
 │   └── logo.svg                  # logo de Truck Rental
 ├── sql/
-│   ├── 01_crear_usuario.sql      # usuario alumno
-│   ├── 1_1_6_crea_pobla_tablas_bd_TRUCK_RENTAL.sql  # tablas del taller y 98 arriendos
-│   ├── 02_multa_y_trigger.sql    # tabla MULTA, secuencia, trigger y datos de ejemplo
-│   └── 03_paquete.sql            # paquete PKG_TRUCK_RENTAL, auditoría y tabla de cobranza
+│   ├── 01_usuario.sql      # usuario alumno
+│   ├── 02_tablas.sql  # tablas del taller y 98 arriendos
+│   ├── 03_multas.sql    # tabla MULTA, secuencia, trigger y datos de ejemplo
+│   └── 04_paquete.sql            # paquete PKG_TRUCK_RENTAL, auditoría y tabla de cobranza
 └── README.md
 ```
 
@@ -278,10 +278,10 @@ TruckRentalDashboard/
 | Mensaje | Qué hacer |
 | --- | --- |
 | Usuario o contraseña de Oracle incorrectos (`ORA-01017`) | Prueba las mismas credenciales en SQL Developer, con el Rol en «valor por defecto» (`SYSDBA` es solo para `sys`). Si aun así falla, comprueba que `alumno` se creó en `XEPDB1` y no en `CDB$ROOT` |
-| Una multa no se guarda (`ORA-02290`, `CHK_MULTA_TIPO`) | La tabla `MULTA` se creó con una versión antigua de `sql/02_multa_y_trigger.sql` que no guardó bien la Ñ de `DAÑO`. Usa la versión actual del script, que solo tiene caracteres ASCII |
+| Una multa no se guarda (`ORA-02290`, `CHK_MULTA_TIPO`) | La tabla `MULTA` se creó con una versión antigua de `sql/03_multas.sql` que no guardó bien la Ñ de `DAÑO`. Usa la versión actual del script, que solo tiene caracteres ASCII |
 | No se pudo conectar con Oracle (`ORA-12541`, `DPY-6005`) | Enciende `OracleServiceXE` y el listener; revisa host, puerto y servicio `XEPDB1` |
-| Falta una tabla en Oracle (`ORA-00942`) | Ejecuta `SELECT USER FROM dual;` y corre `sql/02_multa_y_trigger.sql` y `sql/03_paquete.sql` desde la conexión `alumno` |
-| Falta el paquete `PKG_TRUCK_RENTAL` (`PLS-00201`) | Corre `sql/03_paquete.sql` desde `alumno`; si ya lo corriste, revisa la consulta de `user_errors` del final del script |
+| Falta una tabla en Oracle (`ORA-00942`) | Ejecuta `SELECT USER FROM dual;` y corre `sql/03_multas.sql` y `sql/04_paquete.sql` desde la conexión `alumno` |
+| Falta el paquete `PKG_TRUCK_RENTAL` (`PLS-00201`) | Corre `sql/04_paquete.sql` desde `alumno`; si ya lo corriste, revisa la consulta de `user_errors` del final del script |
 | Mensajes `ORA-20010` a `ORA-20018` | Son validaciones del paquete (RUT, tipo de multa, arriendo inexistente o ya devuelto, patente inválida o repetida); el texto dice qué corregir |
 | El trigger de Oracle rechazó el registro (`ORA-20001`) | La fecha de devolución es anterior al inicio; corrígela |
 | Usuario o contraseña de MongoDB incorrectos | Usa el usuario de base de datos de Atlas, no tu cuenta |

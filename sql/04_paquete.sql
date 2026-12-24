@@ -1,13 +1,6 @@
--- ============================================================================
--- Truck Rental - Paquete PL/SQL que usa la aplicacion web (Python + Streamlit)
--- Ejecutar conectado como ALUMNO (XEPDB1), DESPUES de los scripts 01 y 02.
--- En SQL Developer: abrir el archivo y presionar "Ejecutar script" (F5).
--- Antes de correrlo comprueba:  SELECT USER FROM dual;   (debe responder ALUMNO)
--- ============================================================================
+-- Conectado como ALUMNO, despues de 03_multas.sql.
 
--- ----------------------------------------------------------------------------
--- 1. Tablas de apoyo (si ya existen no pasa nada)
--- ----------------------------------------------------------------------------
+-- Tablas de apoyo (si ya existen no pasa nada)
 -- Resultado del procedimiento de cobranza (se recalcula cada vez que se ejecuta)
 BEGIN
   EXECUTE IMMEDIATE 'CREATE TABLE resumen_cobranza (
@@ -59,9 +52,7 @@ BEGIN
 END trg_auditoria_arriendos;
 /
 
--- ----------------------------------------------------------------------------
--- 2. Especificacion del paquete (parte publica: lo que otras aplicaciones pueden usar)
--- ----------------------------------------------------------------------------
+-- Especificacion del paquete (parte publica: lo que otras aplicaciones pueden usar)
 CREATE OR REPLACE PACKAGE pkg_truck_rental AS
 
   -- Tipo compuesto VARRAY: tipos de multa permitidos
@@ -119,12 +110,9 @@ CREATE OR REPLACE PACKAGE pkg_truck_rental AS
 END pkg_truck_rental;
 /
 
--- ----------------------------------------------------------------------------
--- 3. Cuerpo del paquete (implementacion; lo privado no es visible desde fuera)
--- ----------------------------------------------------------------------------
+-- Cuerpo del paquete (implementacion; lo privado no es visible desde fuera)
 CREATE OR REPLACE PACKAGE BODY pkg_truck_rental AS
 
-  -- ===== Elementos PRIVADOS =====
   g_tipos_validos t_tipos_multa := t_tipos_multa('RETRASO', UNISTR('DA\00D1O'), 'GRUA');
 
   FUNCTION fn_tipo_multa_valido(p_tipo IN VARCHAR2) RETURN BOOLEAN IS
@@ -144,7 +132,6 @@ CREATE OR REPLACE PACKAGE BODY pkg_truck_rental AS
     END IF;
   END pr_validar_rut;
 
-  -- ===== Funciones PUBLICAS =====
   -- Digito verificador chileno (modulo 11)
   FUNCTION fn_dv_rut(p_numrun IN NUMBER) RETURN VARCHAR2 IS
     v_num    NUMBER := p_numrun;
@@ -185,7 +172,6 @@ CREATE OR REPLACE PACKAGE BODY pkg_truck_rental AS
     RETURN v_total;
   END fn_total_pendiente;
 
-  -- ===== Procedimientos PUBLICOS =====
   PROCEDURE sp_registrar_cliente(
     p_run IN NUMBER, p_dv IN VARCHAR2, p_appaterno IN VARCHAR2, p_apmaterno IN VARCHAR2,
     p_pnombre IN VARCHAR2, p_snombre IN VARCHAR2, p_direccion IN VARCHAR2,
@@ -352,27 +338,25 @@ CREATE OR REPLACE PACKAGE BODY pkg_truck_rental AS
 END pkg_truck_rental;
 /
 
--- ----------------------------------------------------------------------------
--- 4. Comprobaciones
--- ----------------------------------------------------------------------------
--- 4.1 No debe devolver filas (si aparece algo, es un error de compilacion)
+-- Comprobaciones
+-- No debe devolver filas (si aparece algo, es un error de compilacion)
 SELECT name, type, line, text
 FROM user_errors
 WHERE name = 'PKG_TRUCK_RENTAL'
 ORDER BY type, sequence;
 
--- 4.2 Ambos deben estar VALID
+-- Ambos deben estar VALID
 SELECT object_name, object_type, status
 FROM user_objects
 WHERE object_name IN ('PKG_TRUCK_RENTAL', 'TRG_AUDITORIA_ARRIENDOS', 'TRG_VALIDA_FECHA_DEVOLUCION')
 ORDER BY object_name, object_type;
 
--- 4.3 Las funciones tambien se pueden usar en un SELECT.  Resultado esperado: dv = 5
+-- Las funciones tambien se pueden usar en un SELECT.  Resultado esperado: dv = 5
 SELECT pkg_truck_rental.fn_dv_rut(12345678) AS dv,
        pkg_truck_rental.fn_total_pendiente  AS total_pendiente
 FROM dual;
 
--- 4.4 Procedimiento sin parametros (se deshace con ROLLBACK para no dejar datos de prueba)
+-- Procedimiento sin parametros (se deshace con ROLLBACK para no dejar datos de prueba)
 BEGIN
   pkg_truck_rental.sp_generar_resumen_cobranza;
 END;
