@@ -1,8 +1,11 @@
+import datetime as dt
+
 import oracledb
 import streamlit as st
 from pymongo.errors import PyMongoError
 
-from truck.conexion import error_mongo, error_oracle, mongo_uri, probar_conexiones
+from truck.carga import cargar_cambios, registro_activo
+from truck.conexion import coleccion, error_mongo, error_oracle, mongo_uri, oracle, probar_conexiones
 from truck.config import cargar_por_defecto
 from truck.estilos import inyectar_estilos, logo
 from truck.paginas.arriendos import pagina_arriendos
@@ -27,6 +30,7 @@ PAGINAS = {
     "Mantenimiento": (pagina_mantenimiento, "herramienta"),
     "Sincronización": (pagina_sincronizacion, "sync"),
 }
+PAGINAS_VIVAS = ("Dashboard", "Sincronización")  # se vuelven a dibujar cuando llega un cambio
 
 
 def pantalla_login():
@@ -72,17 +76,45 @@ def pantalla_login():
         st.rerun()
 
 
-def barra_lateral():
+def pasar_cambios():
+    """Pasa a MongoDB lo que cambió en Oracle. Devuelve el resumen de la carga y el texto para la barra lateral."""
+    try:
+        with oracle() as conn:
+            r = cargar_cambios(conn, coleccion())
+            if r:
+                st.session_state["ultima_carga"] = dt.datetime.now()
+            activo = registro_activo(conn)
+    except oracledb.Error:
+        return None, "sin conexión"
+    except PyMongoError:
+        return None, "pendientes"
+    ultima = st.session_state.get("ultima_carga")
+    if not activo:
+        return None, "manual"
+    return r, f"al día · {ultima:%H:%M}" if ultima else "al día"
+
+
+@st.fragment(run_every=30)
+def estado(pagina):
     cfg = st.session_state["cfg"]
+    recarga_completa = st.session_state.pop("recarga_completa", False)
+    r, texto = pasar_cambios()
+    if r and not recarga_completa and pagina in PAGINAS_VIVAS:
+        st.rerun()
+    st.markdown(
+        '<div class="tr-conexion">'
+        f'<div><span class="tr-punto"></span>Oracle<small>{esc(cfg["o_user"])} · {esc(cfg["o_serv"])}</small></div>'
+        f'<div><span class="tr-punto"></span>MongoDB<small>{esc(cfg["m_db"])}</small></div>'
+        f'<div><span class="tr-punto"></span>Cambios<small>{esc(texto)}</small></div></div>',
+        unsafe_allow_html=True)
+
+
+def barra_lateral():
     with st.sidebar:
         st.markdown(f'<div class="tr-marca">{logo(38)}<b>Truck Rental</b></div>', unsafe_allow_html=True)
         st.markdown('<div class="tr-seccion">Menú</div>', unsafe_allow_html=True)
         pagina = st.radio("Menú", list(PAGINAS), label_visibility="collapsed")
-        st.markdown(
-            '<div class="tr-conexion">'
-            f'<div><span class="tr-punto"></span>Oracle<small>{esc(cfg["o_user"])} · {esc(cfg["o_serv"])}</small></div>'
-            f'<div><span class="tr-punto"></span>MongoDB<small>{esc(cfg["m_db"])}</small></div></div>',
-            unsafe_allow_html=True)
+        estado(pagina)
         if st.button("Desconectar", width="stretch"):
             del st.session_state["cfg"]
             st.rerun()
@@ -96,6 +128,7 @@ def main():
     if not autenticado:
         pantalla_login()
         return
+    st.session_state["recarga_completa"] = True
     pagina = barra_lateral()
     try:
         PAGINAS[pagina][0]()

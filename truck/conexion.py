@@ -133,6 +133,6 @@ def guardar_en_mongo(accion):
         return True
     except PyMongoError as e:
         st.warning("Se guardó en Oracle, pero MongoDB no respondió "
-                   f"({error_mongo(e)}). Usa **Sincronización → Sincronizar todo** para "
-                   "dejar MongoDB al día.")
+                   f"({error_mongo(e)}). Si no se actualiza solo en un minuto, usa **Sincronización → "
+                   "Sincronizar todo**.")
         return False
