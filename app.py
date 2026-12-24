@@ -1,199 +1,44 @@
-# -*- coding: utf-8 -*-
-"""
-Truck Rental - Interfaz web que conecta Oracle (capa transaccional)
-con MongoDB Atlas (capa analitica).
-
-Ejecutar:   python -m streamlit run app.py
-
-Flujo:
-  * Los arriendos y las multas se registran en Oracle (fuente de verdad).
-  * Cada cambio se refleja de inmediato en MongoDB (coleccion arriendos_historicos).
-  * El dashboard se calcula en MongoDB con pipelines de agregacion.
-
-Valores que aparecen ya escritos en el formulario de conexion (no son secretos):
-  si creas un archivo config_local.json junto a este archivo, esos valores reemplazan
-  a los de POR_DEFECTO. Las contrasenas nunca se guardan en ningun archivo.
-"""
 import base64
 import datetime as dt
 import html
 import json
 import re
-import unicodedata
 from collections import defaultdict
-from contextlib import contextmanager
-from pathlib import Path
-from urllib.parse import quote_plus
 
 import oracledb
 import pandas as pd
 import plotly.express as px
 import streamlit as st
-from pymongo import MongoClient, ReplaceOne
+from pymongo import ReplaceOne
 from pymongo.errors import PyMongoError
 
-COLECCION = "arriendos_historicos"
-COLECCION_MANT = "mantenimiento_camiones"  # coleccion referenciada (Evaluacion 3)
-GARANTIA_POR_DEFECTO = 100000  # regla de la Evaluacion 2: NVL(garantia, 100000)
-TIPOS_MULTA = ["RETRASO", "DAÑO", "GRUA"]
+from truck.conexion import (
+    coleccion,
+    coleccion_mantenimiento,
+    error_mongo,
+    error_oracle,
+    fetch,
+    guardar_en_mongo,
+    mongo_uri,
+    oracle,
+    probar_conexiones,
+)
+from truck.config import COLECCION_MANT, GARANTIA_POR_DEFECTO, TIPOS_MULTA, cargar_por_defecto
+from truck.texto import (
+    PATRON_NOMBRE,
+    clp,
+    detalle_multa,
+    fecha,
+    formato_rut,
+    iniciales,
+    limpiar_texto,
+    nombre_cliente,
+    nombre_titulo,
+    partir_rut,
+    sin_tildes,
+    telefono_o_error,
+)
 
-POR_DEFECTO = {
-    "o_host": "localhost", "o_port": "1521", "o_serv": "XEPDB1", "o_user": "alumno",
-    "m_host": "cluster0.xxxxx.mongodb.net", "m_user": "", "m_db": "truck_rental_db",
-}
-
-
-def cargar_por_defecto():
-    valores = dict(POR_DEFECTO)
-    try:
-        valores.update(json.loads(Path(__file__).with_name("config_local.json").read_text(encoding="utf-8")))
-    except (OSError, ValueError):
-        pass
-    return valores
-
-
-# ----------------------------------------------------------------------------
-# Utilidades
-# ----------------------------------------------------------------------------
-def clp(n):
-    """Formatea un numero como pesos chilenos: $1.234.567"""
-    return "$" + f"{int(round(n or 0)):,}".replace(",", ".")
-
-
-def fecha(d):
-    return d.strftime("%d-%m-%Y") if d else "—"
-
-
-def nombre_titulo(texto):
-    return " ".join((texto or "").split()).title()
-
-
-def nombre_cliente(r):
-    partes = [r.get("pnombre_cli"), r.get("snombre_cli"), r.get("appaterno_cli")]
-    return " ".join(p for p in partes if p).title()
-
-
-def error_oracle(e):
-    txt = str(e)
-    if "ORA-20001" in txt:
-        msg = txt.split("ORA-20001:", 1)[1].split("\n")[0].strip()
-        return f"El trigger de Oracle rechazó el registro: {msg}"
-    codigo = re.search(r"ORA-(200[1-2]\d):\s*([^\n]*)", txt)
-    if codigo:  # mensajes propios del paquete PKG_TRUCK_RENTAL (ORA-20010 a ORA-20029)
-        return codigo.group(2).strip()
-    if "PLS-00201" in txt or "PLS-00905" in txt or "ORA-04063" in txt:
-        return ("Falta el paquete PKG_TRUCK_RENTAL en Oracle (o no compiló). Ejecuta sql/04_paquete.sql "
-                "en SQL Developer, conectado como alumno.")
-    if "ORA-01017" in txt:
-        return "Usuario o contraseña de Oracle incorrectos."
-    if "ORA-00001" in txt:
-        return "Ya existe un registro con esa clave en Oracle (por ejemplo, un RUT repetido)."
-    if "ORA-02291" in txt:
-        return "Un dato elegido (camión, cliente, comuna, tipo o estado civil) no existe en Oracle."
-    if "ORA-12899" in txt or "ORA-01438" in txt:
-        return "Un valor es demasiado largo o demasiado grande para su columna en Oracle. Revisa los datos."
-    if "ORA-00942" in txt:
-        return "Falta una tabla en Oracle (¿ejecutaste los scripts de la carpeta sql?). Detalle: " + txt
-    if "DPY-6005" in txt or "ORA-12541" in txt or "DPY-6001" in txt:
-        return ("No se pudo conectar con Oracle. Revisa que el servicio de Oracle XE "
-                "esté encendido y que host, puerto y servicio sean correctos.")
-    return txt
-
-
-def error_mongo(e):
-    txt = str(e)
-    low = txt.lower()
-    if "authentication failed" in low or "bad auth" in low:
-        return "Usuario o contraseña de MongoDB incorrectos."
-    if "ssl" in low or "timed out" in low or "timeout" in low or "no replica set members" in low:
-        return ("MongoDB Atlas no respondió. Revisa tu internet y que tu IP esté "
-                "autorizada en Network Access.")
-    return txt
-
-
-# ----------------------------------------------------------------------------
-# Conexiones
-# ----------------------------------------------------------------------------
-@st.cache_resource(show_spinner=False)
-def _cliente_mongo(uri):
-    return MongoClient(uri, serverSelectionTimeoutMS=8000)
-
-
-def limpiar_host_mongo(host):
-    """Deja solo el servidor: quita espacios, el prefijo mongodb+srv:// y todo lo que va desde la primera /."""
-    host = (host or "").strip()
-    if "://" in host:
-        host = host.split("://", 1)[1]
-    if "@" in host:  # por si pegan la cadena completa usuario:clave@servidor
-        host = host.rsplit("@", 1)[1]
-    return host.split("/", 1)[0].split("?", 1)[0]
-
-
-def mongo_uri(usuario, clave, host):
-    host = limpiar_host_mongo(host)
-    return (f"mongodb+srv://{quote_plus(usuario)}:{quote_plus(clave)}@{host}/"
-            "?retryWrites=true&w=majority&appName=TruckRental")
-
-
-def coleccion():
-    cfg = st.session_state["cfg"]
-    return _cliente_mongo(cfg["m_uri"])[cfg["m_db"]][COLECCION]
-
-
-def coleccion_mantenimiento():
-    cfg = st.session_state["cfg"]
-    return _cliente_mongo(cfg["m_uri"])[cfg["m_db"]][COLECCION_MANT]
-
-
-@contextmanager
-def oracle():
-    c = st.session_state["cfg"]
-    conn = oracledb.connect(
-        user=c["o_user"], password=c["o_pass"],
-        dsn=f'{c["o_host"]}:{c["o_port"]}/{c["o_serv"]}',
-    )
-    try:
-        yield conn
-    finally:
-        conn.close()
-
-
-def fetch(conn, sql, binds=None):
-    """Ejecuta un SELECT y devuelve una lista de dicts con claves en minuscula."""
-    cur = conn.cursor()
-    cur.execute(sql, binds or {})
-    cols = [d[0].lower() for d in cur.description]
-    filas = [dict(zip(cols, r)) for r in cur.fetchall()]
-    cur.close()
-    return filas
-
-
-def probar_conexiones(o_host, o_port, o_serv, o_user, o_pass, m_uri):
-    errores = []
-    try:
-        conn = oracledb.connect(user=o_user, password=o_pass, dsn=f"{o_host}:{o_port}/{o_serv}")
-        cur = conn.cursor()
-        cur.execute("SELECT 1 FROM dual")
-        cur.fetchone()
-        cur.execute("SELECT status FROM user_objects WHERE object_name = 'PKG_TRUCK_RENTAL' "
-                    "AND object_type = 'PACKAGE BODY'")
-        paquete = cur.fetchone()
-        conn.close()
-        if not paquete or paquete[0] != "VALID":
-            errores.append("Oracle: falta el paquete PKG_TRUCK_RENTAL (o tiene errores de compilación). "
-                           "Ejecuta sql/04_paquete.sql en SQL Developer, conectado como alumno, y vuelve a conectar.")
-    except oracledb.Error as e:
-        errores.append("Oracle: " + error_oracle(e))
-    try:
-        _cliente_mongo(m_uri).admin.command("ping")
-    except PyMongoError as e:
-        errores.append("MongoDB: " + error_mongo(e))
-    return errores
-
-
-# ----------------------------------------------------------------------------
-# Oracle -> documento de MongoDB
-# ----------------------------------------------------------------------------
 SQL_ARRIENDOS = """
 SELECT a.id_arriendo, a.nro_patente, a.numrun_cli, a.fecha_ini_arriendo,
        a.dias_solicitados, a.fecha_devolucion,
@@ -231,6 +76,7 @@ ORDER BY appaterno_cli, pnombre_cli
 
 SQL_MARCAS = "SELECT id_marca, nombre_marca FROM marca ORDER BY nombre_marca"
 SQL_TIPOS_CAMION = "SELECT id_tipo_camion, nombre_tipo_camion FROM tipo_camion ORDER BY nombre_tipo_camion"
+
 SQL_EMPLEADOS = """
 SELECT numrun_emp, dvrun_emp, pnombre_emp, appaterno_emp
 FROM empleado
@@ -253,6 +99,7 @@ ORDER BY fecha_ini_arriendo
 SQL_TIPOS_CLIENTE = "SELECT id_tipo_cli, nombre_tipo_cli FROM tipo_cliente ORDER BY nombre_tipo_cli"
 SQL_ESTADOS_CIVILES = "SELECT id_estado_civil, nombre_estado_civil FROM estado_civil ORDER BY nombre_estado_civil"
 SQL_COMUNAS = "SELECT id_comuna, nombre_comuna FROM comuna ORDER BY nombre_comuna"
+
 
 def fetch_arriendos(conn, id_arriendo=None, sin_devolver=False):
     sql = SQL_ARRIENDOS
@@ -360,25 +207,11 @@ def sincronizar_todo(conn, col, borrar_pruebas=False):
             "huerfanos": huerfanos, "pruebas": pruebas}
 
 
-def guardar_en_mongo(accion):
-    """Ejecuta la escritura en Mongo; si falla, avisa sin perder lo ya guardado en Oracle."""
-    try:
-        accion()
-        return True
-    except PyMongoError as e:
-        st.warning("Se guardó en Oracle, pero MongoDB no respondió "
-                   f"({error_mongo(e)}). Usa **Sincronización → Sincronizar todo** para "
-                   "dejar MongoDB al día.")
-        return False
-
-
-# ----------------------------------------------------------------------------
-# Pipelines de agregacion (Dashboard)
-# ----------------------------------------------------------------------------
 PIPE_GARANTIAS = [
     {"$group": {"_id": "$finanzas.garantia_aplicada", "cantidad": {"$sum": 1}}},
     {"$project": {"_id": 0, "Tipo_Garantia": "$_id", "Cantidad_Arriendos": "$cantidad"}},
 ]
+
 PIPE_RENTABILIDAD = [  # una multa condonada no se cobra: no suma
     {"$addFields": {"cobrables": {"$filter": {"input": "$multas", "as": "m",
                                               "cond": {"$ne": ["$$m.estado", "CONDONADA"]}}}}},
@@ -387,10 +220,12 @@ PIPE_RENTABILIDAD = [  # una multa condonada no se cobra: no suma
     {"$group": {"_id": "$camion.patente", "Ingreso_Total": {"$sum": "$ingreso_total"}}},
     {"$sort": {"Ingreso_Total": -1}},
 ]
+
 PIPE_TIPO_CLIENTE = [
     {"$group": {"_id": "$cliente.tipo_cliente", "Ingresos_Generados": {"$sum": "$finanzas.total_arriendo"}}},
     {"$sort": {"Ingresos_Generados": -1}},
 ]
+
 PIPE_MULTAS_PEND = [
     {"$unwind": "$multas"},
     {"$match": {"multas.estado": "PENDIENTE"}},
@@ -398,10 +233,12 @@ PIPE_MULTAS_PEND = [
     {"$project": {"_id": 0, "Total_Por_Cobrar_CLP": "$Total_Por_Cobrar",
                   "Cantidad_Multas_Pendientes": "$Cantidad_Multas"}},
 ]
+
 PIPE_DIAS_MARCA = [
     {"$group": {"_id": "$camion.marca", "PromedioDiasArriendo": {"$avg": "$fechas.dias_solicitados"}}},
     {"$sort": {"PromedioDiasArriendo": -1}},
 ]
+
 PIPE_FACET = [
     {"$facet": {
         "Garantias": [
@@ -417,6 +254,7 @@ PIPE_FACET = [
         ],
     }},
 ]
+
 PIPE_DETALLE_PEND = [
     {"$unwind": "$multas"},
     {"$match": {"multas.estado": "PENDIENTE"}},
@@ -424,6 +262,7 @@ PIPE_DETALLE_PEND = [
                   "id_multa": "$multas.id_multa", "tipo": "$multas.tipo", "monto": "$multas.monto"}},
     {"$sort": {"id_multa": 1}},
 ]
+
 PIPE_CLIENTES_PEND = [
     {"$unwind": "$multas"},
     {"$match": {"multas.estado": "PENDIENTE"}},
@@ -431,11 +270,13 @@ PIPE_CLIENTES_PEND = [
                 "total": {"$sum": "$multas.monto"}, "cantidad": {"$sum": 1}}},
     {"$sort": {"nombre": 1}},
 ]
+
 PIPE_LISTA_CLIENTES = [
     {"$group": {"_id": "$cliente.rut", "nombre": {"$first": "$cliente.nombre"},
                 "tipo": {"$first": "$cliente.tipo_cliente"}, "arriendos": {"$sum": 1}}},
     {"$sort": {"nombre": 1}},
 ]
+
 PIPE_LOOKUP = [  # igual al de la Evaluacion 3: cada arriendo trae el taller de su camion (LEFT JOIN)
     {"$lookup": {"from": COLECCION_MANT, "localField": "camion.patente", "foreignField": "patente",
                  "as": "info_mantenimiento"}},
@@ -443,6 +284,7 @@ PIPE_LOOKUP = [  # igual al de la Evaluacion 3: cada arriendo trae el taller de 
                   "info_mantenimiento.taller": 1, "info_mantenimiento.ultimo_mantenimiento": 1}},
     {"$sort": {"id_oracle": 1, "_id": 1}},
 ]
+
 PIPE_TOTAL_MULTAS = [
     {"$group": {"_id": None, "n": {"$sum": {"$size": {"$ifNull": ["$multas", []]}}}}},
 ]
@@ -457,9 +299,6 @@ def a_df(cursor):
     return pd.DataFrame(list(cursor))
 
 
-# ----------------------------------------------------------------------------
-# Apariencia: paleta, iconos propios (SVG) y estilos
-# ----------------------------------------------------------------------------
 FONDO = "#000000"
 LATERAL = "#0A0A0A"
 TARJETA = "#161616"
@@ -475,7 +314,6 @@ TONOS = {"naranja": "#FFD23F", "verde": "#35B8A5", "lila": "#B76CE0", "celeste":
 KPI_COLORES = [("#3D8BF2", "#FFFFFF"), ("#8E3FB0", "#FFFFFF"), ("#2E9688", "#FFFFFF"), ("#FFD23F", "#1A1400")]
 ESTADO_TONO = {"PENDIENTE": "naranja", "PAGADA": "verde", "CONDONADA": "lila"}
 
-# Iconos de Truck Rental: trazo simple de 24x24, dibujados para esta app.
 ICONOS = {
     "camion": ('<path d="M2 6.6A1.6 1.6 0 0 1 3.6 5H13a1.6 1.6 0 0 1 1.6 1.6V16H2z"/>'
                '<path d="M14.6 9h3.1l3.3 3.6V16h-6.4"/>'
@@ -844,9 +682,6 @@ def paginar(filas, por_pagina=10, clave="pagina_tabla"):
     return filas[ini:ini + por_pagina], pag, n_pag
 
 
-# ----------------------------------------------------------------------------
-# Paginas
-# ----------------------------------------------------------------------------
 def pagina_dashboard():
     col = coleccion()
     encabezado("Dashboard", "Dashboard ejecutivo",
@@ -916,31 +751,6 @@ def pagina_dashboard():
             st.markdown(tabla_html(["Arriendo", "Cliente", "Patente", "N° multa", "Tipo", "Monto (CLP)", "Estado"],
                                    filas, derecha=("Monto (CLP)",)), unsafe_allow_html=True)
         mostrar_pipeline("Widget 4 · Multas pendientes ($unwind + $match + $group)", PIPE_MULTAS_PEND)
-
-
-def sin_tildes(texto):
-    """Minusculas y sin tildes, para buscar 'munoz' y encontrar 'Muñoz'."""
-    base = unicodedata.normalize("NFKD", str(texto))
-    return "".join(c for c in base if not unicodedata.combining(c)).casefold()
-
-
-def formato_rut(rut):
-    r = str(rut)
-    return f"{int(r):,}".replace(",", ".") if r.isdigit() else r
-
-
-def iniciales(nombre):
-    partes = [p for p in str(nombre).split() if p]
-    if not partes:
-        return "?"
-    return (partes[0][0] + (partes[-1][0] if len(partes) > 1 else "")).upper()
-
-
-def detalle_multa(m):
-    det = m.get("detalles", {})
-    if "dias_retraso" in det:
-        return f'{det["dias_retraso"]} día(s) de retraso'
-    return det.get("descripcion") or "—"
 
 
 def pagina_clientes():
@@ -1031,37 +841,9 @@ def pagina_clientes():
     mostrar_pipeline("Clientes · documentos del cliente ($match)", [{"$match": {"cliente.rut": rut}}])
 
 
-PATRON_NOMBRE = re.compile(r"[A-Za-zÁÉÍÓÚÜÑáéíóúüñ][A-Za-zÁÉÍÓÚÜÑáéíóúüñ' -]*")
-
-
-def partir_rut(texto):
-    """'12.345.678-5' -> (12345678, '5'). Lanza ValueError si el formato no sirve."""
-    limpio = re.sub(r"[.\s]", "", texto or "").upper()
-    m = re.fullmatch(r"(\d{7,8})-([0-9K])", limpio)
-    if not m:
-        raise ValueError("Escribe el RUT con guion y dígito verificador, por ejemplo 12.345.678-5.")
-    return int(m.group(1)), m.group(2)
-
-
 def dv_oracle(conn, numero):
     """Dígito verificador calculado por la función pkg_truck_rental.fn_dv_rut de Oracle."""
     return conn.cursor().callfunc("pkg_truck_rental.fn_dv_rut", str, [int(numero)])
-
-
-def limpiar_texto(texto):
-    """Quita espacios sobrantes y deja el texto en mayúsculas, como están los datos de Oracle."""
-    return " ".join((texto or "").split()).upper()
-
-
-def telefono_o_error(texto, etiqueta, errores):
-    """Devuelve el teléfono como número, None si está vacío, o agrega un error."""
-    limpio = re.sub(r"[\s+]", "", texto or "")
-    if not limpio:
-        return None
-    if not re.fullmatch(r"\d{7,15}", limpio):
-        errores.append(f"{etiqueta}: escribe solo números, entre 7 y 15 dígitos.")
-        return None
-    return int(limpio)
 
 
 def pagina_nuevo_cliente():
@@ -1795,9 +1577,6 @@ def pagina_sincronizacion():
         st.rerun()
 
 
-# ----------------------------------------------------------------------------
-# Inicio de sesion, barra lateral y arranque
-# ----------------------------------------------------------------------------
 PAGINAS = {
     "Dashboard": (pagina_dashboard, "panel"),
     "Clientes": (pagina_clientes, "usuario"),
