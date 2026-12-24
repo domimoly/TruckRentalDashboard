@@ -65,13 +65,15 @@ def build_doc(a, multas):
 
 
 def sincronizar_uno(conn, col, id_arriendo):
-    """Deja el documento del arriendo igual a Oracle."""
+    """Deja el documento del arriendo igual a Oracle. Devuelve False si allá ya no existe."""
     filas = fetch_arriendos(conn, id_arriendo)
     if not filas:
         col.delete_many({"id_oracle": int(id_arriendo)})
-        return
+        return False
     doc = build_doc(filas[0], fetch_multas(conn, id_arriendo))
+    col.delete_many({"id_oracle": doc["id_oracle"], "_id": {"$ne": doc["_id"]}})  # el _id lleva el año de inicio
     col.replace_one({"_id": doc["_id"]}, doc, upsert=True)
+    return True
 
 
 def sincronizar_todo(conn, col, borrar_pruebas=False):

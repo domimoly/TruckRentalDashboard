@@ -27,7 +27,8 @@ def registrar_multa(id_arr, tipo, monto, dias_ret, descripcion):
 
             def reflejar():
                 col = coleccion()
-                res = col.update_one({"id_oracle": int(id_arr)}, {"$push": {"multas": nueva}})
+                res = col.update_one({"id_oracle": int(id_arr), "multas.id_multa": {"$ne": id_multa}},
+                                     {"$push": {"multas": nueva}})
                 if res.matched_count == 0:
                     sincronizar_uno(conn, col, int(id_arr))
             if guardar_en_mongo(reflejar):
