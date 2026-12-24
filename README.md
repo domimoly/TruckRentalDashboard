@@ -18,76 +18,212 @@
 
 ---
 
+![Dashboard de Truck Rental](docs/capturas/dashboard.png)
+
 ## Contenido
 
-- [Descripción](#descripción)
-- [Qué incluye](#qué-incluye)
+- [El caso](#el-caso)
+- [Qué hace la app](#qué-hace-la-app)
+- [Probarla sin instalar bases de datos](#probarla-sin-instalar-bases-de-datos)
 - [Arquitectura](#arquitectura)
-- [Requisitos](#requisitos)
+- [Modelo de datos](#modelo-de-datos)
+- [Cómo pasan los datos de Oracle a MongoDB](#cómo-pasan-los-datos-de-oracle-a-mongodb)
+- [Qué muestran los datos](#qué-muestran-los-datos)
 - [Instalación](#instalación)
 - [Preparar Oracle](#preparar-oracle)
 - [Preparar MongoDB Atlas](#preparar-mongodb-atlas)
 - [Ejecutar la app](#ejecutar-la-app)
 - [Inicio de sesión](#inicio-de-sesión)
 - [Páginas de la app](#páginas-de-la-app)
-- [Cómo funciona la sincronización](#cómo-funciona-la-sincronización)
-- [Documento de MongoDB](#documento-de-mongodb)
-- [Configuración local y tema](#configuración-local-y-tema)
+- [Paquete PL/SQL de Oracle](#paquete-plsql-de-oracle)
+- [Pruebas](#pruebas)
 - [Estructura del proyecto](#estructura-del-proyecto)
 - [Seguridad](#seguridad)
 - [Solución de problemas](#solución-de-problemas)
 - [Equipo](#equipo)
 
-## Descripción
+## El caso
 
-Truck Rental es el proyecto del taller de bases de datos (BDY1103, Duoc UC) sobre una empresa de arriendo de camiones.
-Parte del modelo relacional en Oracle y lo lleva a un modelo de documentos en MongoDB.
+Truck Rental arrienda camiones de carga pesada. Cobra por día, pide una garantía y aplica multas por retraso, daños o grúa.
 
-El encargo tenía dos partes, y la app resuelve ambas con una sola página web:
+La empresa tenía sus datos en dos bases que no se hablaban:
 
-1. Una interfaz "según Oracle", cuyos datos se reflejan en MongoDB.
-2. Una interfaz de MongoDB más amigable que Atlas o la consola.
+- **Oracle**, con los clientes, camiones, arriendos y multas en tablas relacionadas. Es donde se registra todo.
+- **MongoDB**, con una copia de los arriendos para sacar reportes. Se llenaba a mano con scripts, así que se desactualizaba.
 
-Oracle es la **fuente de verdad**: ahí se guardan los arriendos, las multas y el trigger que valida las fechas.
-MongoDB guarda cada arriendo como un documento autosuficiente y calcula el dashboard con pipelines de agregación, sin JOIN.
+Registrar un arriendo exigía escribir SQL, y ver un resultado, escribir consultas de MongoDB y leer la respuesta en JSON.
 
-## Qué incluye
+El proyecto se armó por etapas en el ramo Taller de Base de Datos (BDY1103) de Duoc UC:
 
-- Inicio de sesión que pide lo que necesitan las dos bases (usuario y contraseña de Oracle, usuario y contraseña de MongoDB Atlas) y prueba ambas antes de entrar.
-- Dashboard ejecutivo con cuatro indicadores y cuatro gráficos, todos calculados en MongoDB.
-- Ficha de cliente: se busca por nombre o RUT y muestra su estado, su saldo por cobrar, sus arriendos y sus multas.
-- Registro de arriendos y de multas en Oracle, con reflejo inmediato en MongoDB.
-- Control de disponibilidad: no deja arrendar el mismo camión dos veces en las mismas fechas.
-- Cambio de estado de multas (pendiente, pagada, condonada) y condonación por cliente.
-- Consulta y eliminación de arriendos.
-- Página de sincronización que compara las dos bases y, si hace falta, vuelve a copiar todo desde Oracle.
-- Mensajes de error en español para los fallos más comunes de Oracle y MongoDB.
-- Iconos propios y diseño oscuro con tarjetas de colores, sin emojis.
+1. **Evaluación 2:** proceso en PL/SQL que consolida los arriendos del año.
+2. **Evaluación 3:** modelo de documentos en MongoDB y consultas de agregación.
+3. **Examen transversal:** una interfaz que registra en Oracle, refleja cada cambio en MongoDB y muestra los resultados sin escribir consultas.
+
+La app responde lo que necesita cada persona de la empresa:
+
+| Quién | Qué necesita saber | Dónde lo ve |
+| --- | --- | --- |
+| Quien arrienda | Si el camión está libre y si el cliente debe multas | Nuevo arriendo |
+| Quien recibe el camión | Cuántos días se atrasó y cuánto cobrar | Arriendos |
+| Quien cobra | Cuánto debe cada cliente | Multas y Clientes |
+| Gerencia | Ingresos, meses fuertes y camiones más rentables | Dashboard |
+| Mantención | A qué taller fue cada camión | Mantenimiento |
+| Quien cuida los datos | Qué está mal registrado y si las dos bases coinciden | Calidad de datos y Sincronización |
+
+## Qué hace la app
+
+- Registra clientes, camiones, arriendos, multas y devoluciones en Oracle, con las reglas en un paquete PL/SQL.
+- No deja arrendar el mismo camión dos veces en las mismas fechas.
+- Pasa los cambios a MongoDB, incluso los que se hacen directo en Oracle por fuera de la app.
+- Guarda un historial de cada carga: cuántos cambios traía, cuánto demoró y si falló.
+- Muestra un dashboard con cuatro indicadores y cinco gráficos, todos calculados en MongoDB.
+- Revisa la calidad de los datos con siete reglas y lista los arriendos que hay que corregir o cobrar.
+- Muestra los errores de Oracle y MongoDB en español.
+
+| Calidad de datos | Historial de cargas |
+| --- | --- |
+| ![Página Calidad de datos](docs/capturas/calidad.png) | ![Página Sincronización](docs/capturas/sincronizacion.png) |
+
+Las capturas son del modo demo.
+
+## Probarla sin instalar bases de datos
+
+El modo demo usa un Oracle y un MongoDB simulados en memoria, con los mismos 98 arriendos del taller. Lo que registres se pierde al cerrarlo.
+
+```bash
+git clone https://github.com/domimoly/TruckRentalDashboard.git
+cd TruckRentalDashboard
+python -m pip install -r requirements-dev.txt
+python -m streamlit run demo.py
+```
 
 ## Arquitectura
 
 ```mermaid
 flowchart LR
-    U[Usuario] --> A[Streamlit<br>app.py]
-    A -->|1. INSERT, UPDATE, DELETE y COMMIT| O[(Oracle 21c XE<br>esquema alumno)]
-    A -->|2. Reflejo inmediato<br>$push, arrayFilters, replace, delete| M[(MongoDB Atlas<br>arriendos_historicos)]
-    O -. Sincronizar todo .-> M
-    M -->|pipelines de agregación| A
+    U[Usuario] --> A[App en Streamlit]
+    X[SQL Developer u otra app] --> O
+    A -->|1. guarda| O[(Oracle 21c XE)]
+    A -->|2. refleja al instante| M[(MongoDB Atlas)]
+    O -->|triggers| C[CAMBIO_ARRIENDO]
+    C -->|3. carga de cambios| M
+    M -->|agregaciones| A
 ```
 
 | Capa | Tecnología | Para qué se usa |
 | --- | --- | --- |
-| Transaccional | Oracle 21c XE (`oracledb`, modo thin) | Arriendos, multas, trigger de validación y secuencias |
-| Analítica | MongoDB Atlas (`pymongo`) | Un documento por arriendo, dashboard y fichas de cliente |
+| Transaccional | Oracle 21c XE (`oracledb`, modo thin) | Registro, reglas en PL/SQL, triggers y secuencias |
+| Analítica | MongoDB Atlas (`pymongo`) | Un documento por arriendo, dashboard y fichas |
 | Interfaz | Streamlit, Plotly | Páginas, formularios y gráficos |
 
-## Requisitos
+Oracle es la **fuente de verdad**. Si un dato no pasa las reglas de Oracle, tampoco llega a MongoDB. Si MongoDB falla, el dato queda guardado en Oracle y pasa en la carga siguiente.
 
-- Oracle Database 21c XE encendido, con SQL Developer para ejecutar los scripts.
-- Python 3.10 o superior (probado con 3.14 y Streamlit 1.67).
-- Un clúster de MongoDB Atlas (el plan gratuito M0 alcanza) con un usuario de base de datos y tu IP autorizada en Network Access.
+## Modelo de datos
+
+En Oracle, un arriendo une un cliente con un camión:
+
+```mermaid
+erDiagram
+    CLIENTE ||--o{ ARRIENDO_CAMION : arrienda
+    CAMION ||--o{ ARRIENDO_CAMION : "se arrienda en"
+    ARRIENDO_CAMION ||--o{ MULTA : tiene
+    TIPO_CLIENTE ||--o{ CLIENTE : clasifica
+    COMUNA |o--o{ CLIENTE : "vive en"
+    MARCA ||--o{ CAMION : fabrica
+    TIPO_CAMION ||--o{ CAMION : clasifica
+    EMPLEADO |o--o{ CAMION : "a cargo de"
+    ARRIENDO_CAMION {
+        number id_arriendo PK
+        varchar2 nro_patente FK
+        number numrun_cli FK
+        date fecha_ini_arriendo
+        number dias_solicitados
+        date fecha_devolucion
+    }
+    MULTA {
+        number id_multa PK
+        number id_arriendo FK
+        varchar2 tipo
+        number monto
+        varchar2 estado
+        number dias_retraso
+    }
+```
+
+En MongoDB, cada arriendo es un documento con todo adentro, así el dashboard no necesita JOIN:
+
+```json
+{
+  "_id": "ARR-2025-0001",
+  "id_oracle": 1,
+  "anno_proceso": 2025,
+  "camion": { "patente": "AA1001", "marca": "Toyota", "tipo_camion": "Trailer" },
+  "cliente": { "rut": "12345678", "nombre": "Ana Prueba", "tipo_cliente": "Socio" },
+  "fechas": { "inicio": "2025-03-03T00:00:00", "devolucion": "2025-03-07T00:00:00", "dias_solicitados": 1 },
+  "finanzas": {
+    "valor_arriendo_dia": 23000,
+    "total_arriendo": 23000,
+    "garantia_aplicada": "POR DEFECTO",
+    "monto_garantia": 100000
+  },
+  "multas": [
+    { "id_multa": 1, "tipo": "RETRASO", "monto": 30000, "estado": "PENDIENTE", "detalles": { "dias_retraso": 3 } },
+    { "id_multa": 2, "tipo": "DAÑO", "monto": 50000, "estado": "PAGADA", "detalles": { "descripcion": "Rayón en puerta lateral" } }
+  ],
+  "origen": "oracle",
+  "sincronizado": "2025-03-07T13:00:00Z"
+}
+```
+
+La garantía `POR DEFECTO` se aplica cuando el camión no tiene garantía propia en Oracle. El mantenimiento va en otra colección, `mantenimiento_camiones`, porque cambia por su cuenta y se une por patente con `$lookup`.
+
+## Cómo pasan los datos de Oracle a MongoDB
+
+1. **Al instante.** Cada acción de la app se confirma en Oracle y enseguida se escribe en MongoDB.
+2. **Carga de cambios.** Los triggers de `sql/05_cambios.sql` anotan en `CAMBIO_ARRIENDO` qué arriendo cambió, aunque el cambio venga de otro programa. Con la app abierta, cada 30 segundos se leen los pendientes y se actualizan solo esos documentos.
+3. **Copia completa.** El botón **Sincronizar todo** compara y copia todo desde cero. Sirve para la primera vez o para reparar.
+
+La carga de cambios vuelve a leer el arriendo desde Oracle en vez de copiar el cambio, así que repetirla no duplica nada. Solo corre una a la vez, y los cambios se marcan como listos después de que MongoDB los guardó. Cada carga queda en `CARGA_MONGO`.
+
+También se puede dejar funcionando sin abrir la app:
+
+```bash
+python cargar.py             # carga lo pendiente y termina
+python cargar.py --cada 30   # queda cargando cada 30 segundos
+python cargar.py --todo      # copia completa
+```
+
+Usa los datos de `config_local.json` y pide las contraseñas. También las lee de `TRUCK_ORACLE_CLAVE` y `TRUCK_MONGO_CLAVE`.
+
+Operaciones de MongoDB que usa la app:
+
+| Acción en la app | Operación en MongoDB |
+| --- | --- |
+| Registrar multa | `update_one` con `$push` sobre el arreglo `multas` |
+| Cambiar estado de una multa | `update_one` con `$set` y `arrayFilters` |
+| Condonar por cliente | `update_many` con `$set` y `arrayFilters` |
+| Registrar devolución | `update_one` con `$set` sobre `fechas.devolucion` |
+| Nuevo arriendo y sincronización | `replace_one` / `bulk_write` con `upsert` |
+| Eliminar arriendo | `delete_one` |
+| Ver arriendos con su taller | `aggregate` con `$lookup` y `$project` hacia `mantenimiento_camiones` |
+| Guardar mantenimiento de un camión | `update_one` con `$set` y `upsert` sobre `mantenimiento_camiones` (un registro por patente) |
+| Eliminar mantenimiento | `delete_one` sobre `mantenimiento_camiones` |
+
+El mantenimiento solo existe en MongoDB, por eso ninguna carga lo toca. Un cliente o un camión nuevo llega a MongoDB con su primer arriendo, porque va dentro de él.
+
+## Qué muestran los datos
+
+Con los 98 arriendos de práctica del taller, la página **Calidad de datos** encuentra esto:
+
+- **31 arriendos se devolvieron tarde y solo 2 tienen multa por retraso.** Los otros 29 suman 218 días de atraso. A $10.000 por día, son $2.180.000 sin cobrar.
+- **56 arriendos se cruzan en fechas con otro del mismo camión.** El script original no lo controla. La app sí, al registrar uno nuevo.
+- **El primer marzo es el mes más alto**, con $2,9 millones, y no hay ningún arriendo entre octubre y febrero.
+
+El script calcula las fechas según el año en que se ejecuta, por eso los años pueden cambiar entre una instalación y otra.
 
 ## Instalación
+
+Necesitas Oracle Database 21c XE con SQL Developer, Python 3.10 o superior y un clúster de MongoDB Atlas (el plan gratuito M0 alcanza).
 
 ```bash
 git clone https://github.com/domimoly/TruckRentalDashboard.git
@@ -108,16 +244,19 @@ Los scripts están en la carpeta [`sql/`](sql/). Se ejecutan una sola vez, en es
 
 | Orden | Archivo | Conectado como | Qué hace |
 | --- | --- | --- | --- |
-| 1 | `sql/01_usuario.sql` | `SYS` en el servicio `XEPDB1` (no en `CDB$ROOT`) | Crea el usuario `alumno` (solo si no existe) |
+| 1 | `sql/01_usuario.sql` | `SYS` en el servicio `XEPDB1` (no en `CDB$ROOT`) | Crea el usuario `alumno`, solo si no existe |
 | 2 | `sql/02_tablas.sql` | `alumno` | Crea las tablas del taller y carga 98 arriendos |
-| 3 | `sql/03_multas.sql` | `alumno` | Crea `SEQ_MULTA`, la tabla `MULTA`, el trigger `trg_valida_fecha_devolucion` y cinco multas de ejemplo |
-| 4 | `sql/04_paquete.sql` | `alumno` | Crea la tabla `RESUMEN_COBRANZA`, la auditoría (`AUDITORIA_ARRIENDO` y su trigger de sentencia) y el paquete `PKG_TRUCK_RENTAL` que usa la app |
+| 3 | `sql/03_multas.sql` | `alumno` | Crea la tabla `MULTA`, el trigger que valida las fechas y cinco multas de ejemplo |
+| 4 | `sql/04_paquete.sql` | `alumno` | Crea el paquete `PKG_TRUCK_RENTAL`, la cobranza y la auditoría |
+| 5 | `sql/05_cambios.sql` | `alumno` | Crea los triggers y las tablas para pasar los cambios solos a MongoDB |
 
-La app no deja iniciar sesión si el paquete del paso 4 no existe o no compiló. Al terminar el paso 4, la primera consulta del script (`user_errors`) no debe devolver filas.
+La app no deja iniciar sesión si falta el paquete del paso 4. Sin el paso 5 funciona igual, pero los cambios hechos por fuera de la app hay que copiarlos con **Sincronizar todo**. Al terminar los pasos 4 y 5, la consulta a `user_errors` no debe devolver filas.
+
+Si ya tenías la base instalada, basta con ejecutar el paso 5. Si vuelves a ejecutar el paso 2, repite también los siguientes, porque borra las tablas y sus triggers.
 
 Antes del paso 1 comprueba que la conexión `SYS` apunte a `XEPDB1`: `SELECT SYS_CONTEXT('USERENV', 'CON_NAME') FROM dual;` debe responder `XEPDB1`. Si responde `CDB$ROOT`, el usuario se crearía en el contenedor equivocado y la app no podría iniciar sesión.
 
-Antes de los pasos 3 y 4, verifica que la hoja de SQL Developer esté conectada al usuario correcto:
+Antes de los pasos 2 al 5, verifica que la hoja de SQL Developer esté conectada al usuario correcto:
 
 ```sql
 SELECT USER FROM dual;   -- debe responder ALUMNO
@@ -164,7 +303,7 @@ La app prueba las dos conexiones antes de entrar y avisa cuál falló. Las contr
 
 | Página | Qué hace |
 | --- | --- |
-| Dashboard | Indicadores y gráficos calculados en MongoDB, con la consulta de cada widget a la vista |
+| Dashboard | Indicadores y gráficos calculados en MongoDB, incluidos los ingresos por mes, con la consulta de cada uno a la vista |
 | Clientes | Búsqueda por nombre o RUT y ficha con estado, saldo por cobrar, arriendos y multas |
 | Nuevo cliente | Registra un cliente en Oracle con `sp_registrar_cliente`, con RUT validado (módulo 11) y aviso si el RUT ya existe. En MongoDB aparece con su primer arriendo |
 | Nuevo camión | Registra un camión en Oracle con `sp_registrar_camion` (patente de 6 caracteres, marca, tipo, color, motor, valores y empleado responsable). En MongoDB aparece con su primer arriendo |
@@ -172,27 +311,8 @@ La app prueba las dos conexiones antes de entrar y avisa cuál falló. Las contr
 | Multas | Registrar multa, cambiar su estado, condonar las pendientes de un cliente y calcular la cobranza por cliente en Oracle |
 | Arriendos | Consulta con filtros y eliminación; registro de devoluciones (con multa por retraso opcional) y auditoría del trigger de Oracle |
 | Mantenimiento | Une cada arriendo con el taller de su camión usando `$lookup` sobre la colección `mantenimiento_camiones` (los arriendos sin registro igual aparecen) y permite guardar o eliminar el mantenimiento de un camión. Esta información vive solo en MongoDB |
-| Sincronización | Compara Oracle y MongoDB y permite volver a copiar todo desde Oracle |
-
-## Cómo funciona la sincronización
-
-- **Automática al actuar.** Cada acción de la app (registrar un arriendo, una multa o una devolución, cambiar un estado, eliminar) se guarda primero en Oracle con `COMMIT` y enseguida en MongoDB. Registrar un cliente solo escribe en Oracle: como en MongoDB el cliente va dentro de cada arriendo, llega allá con su primer arriendo. Si MongoDB no responde, el dato queda a salvo en Oracle y la app avisa que hay que sincronizar.
-- **Mantenimiento no se sincroniza.** El historial de taller solo existe en MongoDB (referenciación), por eso **Sincronizar todo** no lo toca.
-- **Manual para reparar.** Si alguien modifica Oracle por fuera de la app (por ejemplo, desde SQL Developer), la app no se entera. El botón **Sincronizar todo** copia todo desde Oracle con un `ReplaceOne` en lote (upsert) y elimina de MongoDB los documentos que ya no existen en Oracle.
-
-Operadores de MongoDB que se usan para reflejar los cambios:
-
-| Acción en la app | Operación en MongoDB |
-| --- | --- |
-| Registrar multa | `update_one` con `$push` sobre el arreglo `multas` |
-| Cambiar estado de una multa | `update_one` con `$set` y `arrayFilters` |
-| Condonar por cliente | `update_many` con `$set` y `arrayFilters` |
-| Registrar devolución | `update_one` con `$set` sobre `fechas.devolucion` |
-| Nuevo arriendo y sincronización | `replace_one` / `bulk_write` con `upsert` |
-| Eliminar arriendo | `delete_one` |
-| Ver arriendos con su taller | `aggregate` con `$lookup` y `$project` hacia `mantenimiento_camiones` |
-| Guardar mantenimiento de un camión | `update_one` con `$set` y `upsert` sobre `mantenimiento_camiones` (un registro por patente) |
-| Eliminar mantenimiento | `delete_one` sobre `mantenimiento_camiones` |
+| Calidad de datos | Siete reglas sobre todos los arriendos, con la lista de retrasos sin multa y de fechas cruzadas |
+| Sincronización | Compara Oracle y MongoDB, muestra el historial de cargas y permite volver a copiar todo |
 
 ## Paquete PL/SQL de Oracle
 
@@ -212,58 +332,42 @@ Las escrituras en Oracle no son SQL suelto: la app llama al paquete `PKG_TRUCK_R
 
 Los procedimientos no hacen `COMMIT`: lo decide quien los llama (la app). Los triggers `trg_valida_fecha_devolucion` (fila) y `trg_auditoria_arriendos` (sentencia) siguen vigentes sobre `ARRIENDO_CAMION`.
 
-## Documento de MongoDB
+## Pruebas
 
-Cada arriendo se guarda como un documento autosuficiente (con el camión, el cliente y las multas incluidos):
-
-```json
-{
-  "_id": "ARR-2025-0001",
-  "id_oracle": 1,
-  "anno_proceso": 2025,
-  "camion": { "patente": "AA1001", "marca": "Toyota", "tipo_camion": "Trailer" },
-  "cliente": { "rut": "10639521", "nombre": "Miguel Angel Uval", "tipo_cliente": "Socio" },
-  "fechas": { "inicio": "2025-03-03T00:00:00", "devolucion": "2025-03-07T00:00:00", "dias_solicitados": 1 },
-  "finanzas": {
-    "valor_arriendo_dia": 23000,
-    "total_arriendo": 23000,
-    "garantia_aplicada": "POR DEFECTO",
-    "monto_garantia": 100000
-  },
-  "multas": [
-    { "id_multa": 1, "tipo": "RETRASO", "monto": 30000, "estado": "PENDIENTE", "detalles": { "dias_retraso": 3 } },
-    { "id_multa": 2, "tipo": "DAÑO", "monto": 50000, "estado": "PAGADA", "detalles": { "descripcion": "Rayón en puerta lateral" } }
-  ],
-  "origen": "oracle",
-  "sincronizado": "2026-11-24T13:00:00Z"
-}
+```bash
+python -m pip install -r requirements-dev.txt
+python -m pytest
 ```
 
-La garantía `POR DEFECTO` se aplica cuando el camión no tiene garantía propia en Oracle (`NVL(garantia, 100000)`).
+Son 52 pruebas. Abren cada página, llenan los formularios y comprueban el resultado en las dos bases simuladas. También revisan la carga de cambios, por ejemplo qué pasa si MongoDB se cae a mitad de camino.
 
-## Configuración local y tema
-
-- `config_local.json` (opcional): deja escritos en el formulario tus datos que no son secretos (usuario de Atlas, servidor, servicio de Oracle). Copia `config_local.example.json`, cámbiale el nombre a `config_local.json` y edítalo. Está en `.gitignore`, así que no se sube al repositorio. Nunca guarda contraseñas.
-- `.streamlit/config.toml`: fija el tema oscuro con los colores de la app. Si falta, la app funciona igual con el tema del sistema.
+El Oracle simulado imita las reglas del paquete para probar la app, pero no ejecuta PL/SQL. El paquete y los triggers se comprueban en Oracle con las consultas que están al final de cada script.
 
 ## Estructura del proyecto
 
 ```text
 TruckRentalDashboard/
-├── app.py                        # toda la aplicación (conexiones, sincronización, páginas y estilos)
-├── requirements.txt              # dependencias de Python
-├── config_local.example.json     # valores de ejemplo para el formulario de conexión
-├── .streamlit/
-│   └── config.toml               # tema oscuro
-├── assets/
-│   └── logo.svg                  # logo de Truck Rental
-├── sql/
-│   ├── 01_usuario.sql      # usuario alumno
-│   ├── 02_tablas.sql  # tablas del taller y 98 arriendos
-│   ├── 03_multas.sql    # tabla MULTA, secuencia, trigger y datos de ejemplo
-│   └── 04_paquete.sql            # paquete PKG_TRUCK_RENTAL, auditoría y tabla de cobranza
-└── README.md
+├── app.py                    # inicio de sesión, menú y páginas
+├── cargar.py                 # carga de cambios sin abrir la app
+├── demo.py                   # la app con bases simuladas
+├── truck/
+│   ├── conexion.py           # Oracle, MongoDB y mensajes de error
+│   ├── consultas.py          # consultas SQL
+│   ├── pipelines.py          # agregaciones de MongoDB
+│   ├── sync.py               # de filas de Oracle a documentos
+│   ├── carga.py              # carga de cambios e historial
+│   ├── calidad.py            # reglas de calidad
+│   ├── demo.py               # Oracle y MongoDB en memoria
+│   ├── config.py, texto.py   # constantes y formatos
+│   ├── ui.py, estilos.py, estilos.css
+│   └── paginas/              # una página de la app por archivo
+├── sql/                      # scripts de Oracle, en orden
+├── tests/
+├── docs/capturas/
+└── config_local.example.json
 ```
+
+`config_local.json` es opcional: deja escritos en el formulario los datos que no son secretos. Copia `config_local.example.json` con ese nombre y edítalo. Está en `.gitignore` y nunca guarda contraseñas.
 
 ## Seguridad
 
@@ -286,6 +390,7 @@ TruckRentalDashboard/
 | El trigger de Oracle rechazó el registro (`ORA-20001`) | La fecha de devolución es anterior al inicio; corrígela |
 | Usuario o contraseña de MongoDB incorrectos | Usa el usuario de base de datos de Atlas, no tu cuenta |
 | MongoDB Atlas no respondió | Agrega tu IP actual en Network Access y revisa tu internet |
+| La barra lateral dice que los cambios son «manual» | Falta ejecutar `sql/05_cambios.sql` conectado como `alumno` |
 | El Dashboard dice que MongoDB está vacío | Haz la primera sincronización en la página Sincronización |
 | La app pide iniciar sesión otra vez | Recargar el navegador (F5) cierra la sesión; es lo esperado |
 
