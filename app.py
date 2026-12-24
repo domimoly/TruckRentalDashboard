@@ -3,13 +3,11 @@ import datetime as dt
 import html
 import json
 import re
-from collections import defaultdict
 
 import oracledb
 import pandas as pd
 import plotly.express as px
 import streamlit as st
-from pymongo import ReplaceOne
 from pymongo.errors import PyMongoError
 
 from truck.conexion import (
@@ -23,7 +21,34 @@ from truck.conexion import (
     oracle,
     probar_conexiones,
 )
-from truck.config import COLECCION_MANT, GARANTIA_POR_DEFECTO, TIPOS_MULTA, cargar_por_defecto
+from truck.config import GARANTIA_POR_DEFECTO, TIPOS_MULTA, cargar_por_defecto
+from truck.consultas import (
+    SQL_ARRIENDOS_CAMION,
+    SQL_CAMIONES,
+    SQL_CLIENTES,
+    SQL_COBRANZA,
+    SQL_COMUNAS,
+    SQL_EMPLEADOS,
+    SQL_ESTADOS_CIVILES,
+    SQL_MARCAS,
+    SQL_TIPOS_CAMION,
+    SQL_TIPOS_CLIENTE,
+    fetch_arriendos,
+)
+from truck.pipelines import (
+    PIPE_CLIENTES_PEND,
+    PIPE_DETALLE_PEND,
+    PIPE_DIAS_MARCA,
+    PIPE_FACET,
+    PIPE_GARANTIAS,
+    PIPE_LISTA_CLIENTES,
+    PIPE_LOOKUP,
+    PIPE_MULTAS_PEND,
+    PIPE_RENTABILIDAD,
+    PIPE_TIPO_CLIENTE,
+    PIPE_TOTAL_MULTAS,
+)
+from truck.sync import multa_doc, sincronizar_todo, sincronizar_uno
 from truck.texto import (
     PATRON_NOMBRE,
     clp,
@@ -38,256 +63,6 @@ from truck.texto import (
     sin_tildes,
     telefono_o_error,
 )
-
-SQL_ARRIENDOS = """
-SELECT a.id_arriendo, a.nro_patente, a.numrun_cli, a.fecha_ini_arriendo,
-       a.dias_solicitados, a.fecha_devolucion,
-       c.valor_arriendo_dia, c.valor_garantia_dia,
-       m.nombre_marca, t.nombre_tipo_camion,
-       cl.pnombre_cli, cl.snombre_cli, cl.appaterno_cli,
-       tc.nombre_tipo_cli
-FROM arriendo_camion a
-JOIN camion c        ON c.nro_patente = a.nro_patente
-JOIN marca m         ON m.id_marca = c.id_marca
-JOIN tipo_camion t   ON t.id_tipo_camion = c.id_tipo_camion
-JOIN cliente cl      ON cl.numrun_cli = a.numrun_cli
-JOIN tipo_cliente tc ON tc.id_tipo_cli = cl.id_tipo_cli
-"""
-
-SQL_MULTAS = """
-SELECT id_multa, id_arriendo, tipo, monto, estado, dias_retraso, descripcion
-FROM multa
-"""
-
-SQL_CAMIONES = """
-SELECT c.nro_patente, c.valor_arriendo_dia, c.valor_garantia_dia,
-       m.nombre_marca, t.nombre_tipo_camion
-FROM camion c
-JOIN marca m       ON m.id_marca = c.id_marca
-JOIN tipo_camion t ON t.id_tipo_camion = c.id_tipo_camion
-ORDER BY c.nro_patente
-"""
-
-SQL_CLIENTES = """
-SELECT numrun_cli, dvrun_cli, pnombre_cli, snombre_cli, appaterno_cli
-FROM cliente
-ORDER BY appaterno_cli, pnombre_cli
-"""
-
-SQL_MARCAS = "SELECT id_marca, nombre_marca FROM marca ORDER BY nombre_marca"
-SQL_TIPOS_CAMION = "SELECT id_tipo_camion, nombre_tipo_camion FROM tipo_camion ORDER BY nombre_tipo_camion"
-
-SQL_EMPLEADOS = """
-SELECT numrun_emp, dvrun_emp, pnombre_emp, appaterno_emp
-FROM empleado
-ORDER BY appaterno_emp, pnombre_emp
-"""
-
-SQL_COBRANZA = """
-SELECT numrun_cli, nombre_cliente, arriendos, multas_pendientes, monto_pendiente, fecha_calculo
-FROM resumen_cobranza
-ORDER BY monto_pendiente DESC, numrun_cli
-"""
-
-SQL_ARRIENDOS_CAMION = """
-SELECT id_arriendo, fecha_ini_arriendo, dias_solicitados, fecha_devolucion
-FROM arriendo_camion
-WHERE nro_patente = :p_patente
-ORDER BY fecha_ini_arriendo
-"""
-
-SQL_TIPOS_CLIENTE = "SELECT id_tipo_cli, nombre_tipo_cli FROM tipo_cliente ORDER BY nombre_tipo_cli"
-SQL_ESTADOS_CIVILES = "SELECT id_estado_civil, nombre_estado_civil FROM estado_civil ORDER BY nombre_estado_civil"
-SQL_COMUNAS = "SELECT id_comuna, nombre_comuna FROM comuna ORDER BY nombre_comuna"
-
-
-def fetch_arriendos(conn, id_arriendo=None, sin_devolver=False):
-    sql = SQL_ARRIENDOS
-    binds = {}
-    if id_arriendo is not None:
-        sql += " WHERE a.id_arriendo = :p_id"
-        binds["p_id"] = int(id_arriendo)
-    elif sin_devolver:
-        sql += " WHERE a.fecha_devolucion IS NULL"
-    return fetch(conn, sql + " ORDER BY a.id_arriendo", binds)
-
-
-def fetch_multas(conn, id_arriendo=None):
-    sql = SQL_MULTAS
-    binds = {}
-    if id_arriendo is not None:
-        sql += " WHERE id_arriendo = :p_id"
-        binds["p_id"] = int(id_arriendo)
-    return fetch(conn, sql + " ORDER BY id_multa", binds)
-
-
-def multa_doc(m):
-    """Una multa de Oracle como subdocumento. Cada tipo guarda solo sus campos."""
-    d = {
-        "id_multa": int(m["id_multa"]),
-        "tipo": m["tipo"],
-        "monto": int(m["monto"]),
-        "estado": m["estado"],
-    }
-    detalles = {}
-    if m.get("dias_retraso") is not None:
-        detalles["dias_retraso"] = int(m["dias_retraso"])
-    if m.get("descripcion"):
-        detalles["descripcion"] = m["descripcion"]
-    if detalles:
-        d["detalles"] = detalles
-    return d
-
-
-def build_doc(a, multas):
-    """Arma el documento de arriendos_historicos a partir de las filas de Oracle."""
-    ini = a["fecha_ini_arriendo"]
-    dias = int(a["dias_solicitados"] or 0)
-    valor_dia = int(a["valor_arriendo_dia"])
-    garantia_real = a["valor_garantia_dia"] is not None
-    id_arr = int(a["id_arriendo"])
-    return {
-        "_id": f"ARR-{ini.year}-{id_arr:04d}",
-        "id_oracle": id_arr,
-        "anno_proceso": int(ini.year),
-        "camion": {
-            "patente": a["nro_patente"],
-            "marca": a["nombre_marca"],
-            "tipo_camion": a["nombre_tipo_camion"],
-        },
-        "cliente": {
-            "rut": str(int(a["numrun_cli"])),
-            "nombre": nombre_cliente(a),
-            "tipo_cliente": a["nombre_tipo_cli"],
-        },
-        "fechas": {
-            "inicio": ini,
-            "devolucion": a["fecha_devolucion"],
-            "dias_solicitados": dias,
-        },
-        "finanzas": {
-            "valor_arriendo_dia": valor_dia,
-            "total_arriendo": valor_dia * dias,
-            "garantia_aplicada": "REAL" if garantia_real else "POR DEFECTO",
-            "monto_garantia": int(a["valor_garantia_dia"]) if garantia_real else GARANTIA_POR_DEFECTO,
-        },
-        "multas": [multa_doc(m) for m in multas],
-        "origen": "oracle",
-        "sincronizado": dt.datetime.now(dt.timezone.utc),
-    }
-
-
-def sincronizar_uno(conn, col, id_arriendo):
-    """Vuelve a leer un arriendo desde Oracle y deja su documento al dia en Mongo."""
-    filas = fetch_arriendos(conn, id_arriendo)
-    if not filas:
-        col.delete_many({"id_oracle": int(id_arriendo)})
-        return
-    doc = build_doc(filas[0], fetch_multas(conn, id_arriendo))
-    col.replace_one({"_id": doc["_id"]}, doc, upsert=True)
-
-
-def sincronizar_todo(conn, col, borrar_pruebas=False):
-    """Copia TODO Oracle a Mongo (equivale al JOIN de 5 tablas, hecho una sola vez)."""
-    arriendos = fetch_arriendos(conn)
-    por_arriendo = defaultdict(list)
-    for m in fetch_multas(conn):
-        por_arriendo[int(m["id_arriendo"])].append(m)
-    docs = [build_doc(a, por_arriendo.get(int(a["id_arriendo"]), [])) for a in arriendos]
-    nuevos = actualizados = 0
-    if docs:
-        res = col.bulk_write([ReplaceOne({"_id": d["_id"]}, d, upsert=True) for d in docs])
-        nuevos, actualizados = res.upserted_count, res.modified_count
-    ids = [d["_id"] for d in docs]
-    huerfanos = col.delete_many({"origen": "oracle", "_id": {"$nin": ids}}).deleted_count
-    pruebas = 0
-    if borrar_pruebas:
-        pruebas = col.delete_many({"origen": {"$ne": "oracle"}}).deleted_count
-    return {"total": len(docs), "nuevos": nuevos, "actualizados": actualizados,
-            "huerfanos": huerfanos, "pruebas": pruebas}
-
-
-PIPE_GARANTIAS = [
-    {"$group": {"_id": "$finanzas.garantia_aplicada", "cantidad": {"$sum": 1}}},
-    {"$project": {"_id": 0, "Tipo_Garantia": "$_id", "Cantidad_Arriendos": "$cantidad"}},
-]
-
-PIPE_RENTABILIDAD = [  # una multa condonada no se cobra: no suma
-    {"$addFields": {"cobrables": {"$filter": {"input": "$multas", "as": "m",
-                                              "cond": {"$ne": ["$$m.estado", "CONDONADA"]}}}}},
-    {"$addFields": {"total_multas": {"$sum": "$cobrables.monto"}}},
-    {"$addFields": {"ingreso_total": {"$add": ["$finanzas.total_arriendo", "$total_multas"]}}},
-    {"$group": {"_id": "$camion.patente", "Ingreso_Total": {"$sum": "$ingreso_total"}}},
-    {"$sort": {"Ingreso_Total": -1}},
-]
-
-PIPE_TIPO_CLIENTE = [
-    {"$group": {"_id": "$cliente.tipo_cliente", "Ingresos_Generados": {"$sum": "$finanzas.total_arriendo"}}},
-    {"$sort": {"Ingresos_Generados": -1}},
-]
-
-PIPE_MULTAS_PEND = [
-    {"$unwind": "$multas"},
-    {"$match": {"multas.estado": "PENDIENTE"}},
-    {"$group": {"_id": None, "Total_Por_Cobrar": {"$sum": "$multas.monto"}, "Cantidad_Multas": {"$sum": 1}}},
-    {"$project": {"_id": 0, "Total_Por_Cobrar_CLP": "$Total_Por_Cobrar",
-                  "Cantidad_Multas_Pendientes": "$Cantidad_Multas"}},
-]
-
-PIPE_DIAS_MARCA = [
-    {"$group": {"_id": "$camion.marca", "PromedioDiasArriendo": {"$avg": "$fechas.dias_solicitados"}}},
-    {"$sort": {"PromedioDiasArriendo": -1}},
-]
-
-PIPE_FACET = [
-    {"$facet": {
-        "Garantias": [
-            {"$group": {"_id": "$finanzas.garantia_aplicada", "total": {"$sum": 1}}},
-        ],
-        "IngresosPorTipoCliente": [
-            {"$group": {"_id": "$cliente.tipo_cliente", "ingresos": {"$sum": "$finanzas.total_arriendo"}}},
-        ],
-        "MultasPendientes": [
-            {"$unwind": "$multas"},
-            {"$match": {"multas.estado": "PENDIENTE"}},
-            {"$group": {"_id": None, "monto_total": {"$sum": "$multas.monto"}, "cantidad": {"$sum": 1}}},
-        ],
-    }},
-]
-
-PIPE_DETALLE_PEND = [
-    {"$unwind": "$multas"},
-    {"$match": {"multas.estado": "PENDIENTE"}},
-    {"$project": {"_id": 1, "cliente": "$cliente.nombre", "patente": "$camion.patente",
-                  "id_multa": "$multas.id_multa", "tipo": "$multas.tipo", "monto": "$multas.monto"}},
-    {"$sort": {"id_multa": 1}},
-]
-
-PIPE_CLIENTES_PEND = [
-    {"$unwind": "$multas"},
-    {"$match": {"multas.estado": "PENDIENTE"}},
-    {"$group": {"_id": "$cliente.rut", "nombre": {"$first": "$cliente.nombre"},
-                "total": {"$sum": "$multas.monto"}, "cantidad": {"$sum": 1}}},
-    {"$sort": {"nombre": 1}},
-]
-
-PIPE_LISTA_CLIENTES = [
-    {"$group": {"_id": "$cliente.rut", "nombre": {"$first": "$cliente.nombre"},
-                "tipo": {"$first": "$cliente.tipo_cliente"}, "arriendos": {"$sum": 1}}},
-    {"$sort": {"nombre": 1}},
-]
-
-PIPE_LOOKUP = [  # igual al de la Evaluacion 3: cada arriendo trae el taller de su camion (LEFT JOIN)
-    {"$lookup": {"from": COLECCION_MANT, "localField": "camion.patente", "foreignField": "patente",
-                 "as": "info_mantenimiento"}},
-    {"$project": {"id_oracle": 1, "camion.patente": 1, "camion.marca": 1, "cliente.nombre": 1,
-                  "info_mantenimiento.taller": 1, "info_mantenimiento.ultimo_mantenimiento": 1}},
-    {"$sort": {"id_oracle": 1, "_id": 1}},
-]
-
-PIPE_TOTAL_MULTAS = [
-    {"$group": {"_id": None, "n": {"$sum": {"$size": {"$ifNull": ["$multas", []]}}}}},
-]
 
 
 def mostrar_pipeline(titulo, pipeline):
